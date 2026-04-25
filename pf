@@ -1,95 +1,39 @@
 #!/usr/bin/env python3
 import argparse
-import os
 import sys
 
 import requests
 
 FILTER_URL = "http://localhost:8005/filter"
-DEFAULT_PROMPT = "Please help me with the following:"
-
-
-def redact(text: str, mask_char: str = "[REDACTED]") -> tuple[str, list]:
-    resp = requests.post(FILTER_URL, json={"text": text, "mask_char": mask_char})
-    resp.raise_for_status()
-    data = resp.json()
-    return data["redacted"], data["spans"]
-
-
-def ask_anthropic(text: str, prompt: str, model: str) -> str:
-    from anthropic import Anthropic
-    client = Anthropic(api_key=os.environ["ANTHROPIC_API_KEY"])
-    message = client.messages.create(
-        model=model,
-        max_tokens=4096,
-        messages=[{"role": "user", "content": f"{prompt}\n\n{text}"}],
-    )
-    return message.content[0].text
-
-
-def ask_openai(text: str, prompt: str, model: str) -> str:
-    from openai import OpenAI
-    client = OpenAI(api_key=os.environ["OPENAI_API_KEY"])
-    response = client.chat.completions.create(
-        model=model,
-        messages=[{"role": "user", "content": f"{prompt}\n\n{text}"}],
-    )
-    return response.choices[0].message.content
 
 
 def main():
-    parser = argparse.ArgumentParser(
-        description="Redact PII locally, then query a public LLM."
-    )
+    parser = argparse.ArgumentParser(description="Redact PII from text or a file.")
     parser.add_argument("input", nargs="?", help="Text or file path (omit to read stdin)")
-    parser.add_argument("--prompt", "-p", default=DEFAULT_PROMPT, help="Instruction to prepend")
-    parser.add_argument("--provider", default="anthropic", choices=["anthropic", "openai"],
-                        help="LLM provider (default: anthropic)")
-    parser.add_argument("--model", "-m", default=None, help="Model ID override")
-    parser.add_argument("--redact-only", "-r", action="store_true",
-                        help="Print redacted text and exit without calling LLM")
-    parser.add_argument("--show-spans", "-s", action="store_true",
-                        help="Print detected PII spans before LLM response")
     parser.add_argument("--mask-char", default="[REDACTED]", help="Replacement string for PII")
+    parser.add_argument("--show-spans", "-s", action="store_true",
+                        help="Print detected PII spans to stderr")
     args = parser.parse_args()
 
-    # Read input
     if args.input is None:
         if sys.stdin.isatty():
             parser.print_help()
             sys.exit(1)
         raw = sys.stdin.read()
-    elif os.path.isfile(args.input):
+    elif __import__("os").path.isfile(args.input):
         raw = open(args.input).read()
     else:
         raw = args.input
 
-    # Redact
-    print("Redacting PII...", file=sys.stderr)
-    redacted, spans = redact(raw, args.mask_char)
+    resp = requests.post(FILTER_URL, json={"text": raw, "mask_char": args.mask_char})
+    resp.raise_for_status()
+    data = resp.json()
 
-    if args.show_spans and spans:
-        print(f"\nDetected {len(spans)} PII span(s):", file=sys.stderr)
-        for s in spans:
-            print(f"  [{s['entity_group']}] {s['word']!r} (score: {s['score']})", file=sys.stderr)
-        print(file=sys.stderr)
+    if args.show_spans and data["spans"]:
+        for s in data["spans"]:
+            print(f"[{s['entity_group']}] {s['word']!r} (score: {s['score']})", file=sys.stderr)
 
-    if args.redact_only:
-        print(redacted)
-        return
-
-    # Send to LLM
-    provider = args.provider
-    if provider == "anthropic":
-        model = args.model or "claude-opus-4-7"
-        print(f"Sending to Anthropic ({model})...", file=sys.stderr)
-        reply = ask_anthropic(redacted, args.prompt, model)
-    else:
-        model = args.model or "gpt-4o"
-        print(f"Sending to OpenAI ({model})...", file=sys.stderr)
-        reply = ask_openai(redacted, args.prompt, model)
-
-    print(reply)
+    print(data["redacted"])
 
 
 if __name__ == "__main__":
