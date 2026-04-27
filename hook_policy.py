@@ -458,17 +458,14 @@ def route_to_local_agent(config: LocalAgentConfig, request: HandoffRequest) -> s
         ) from exc
 
     if proc.returncode != 0:
-        detail = (
-            proc.stderr.strip()
-            or proc.stdout.strip()
-            or f"exit {proc.returncode}"
-        )
-        raise RuntimeError(f"Local agent failed: {detail}")
+        raise RuntimeError(f"Local agent failed with exit code {proc.returncode}")
 
     stdout = proc.stdout.strip()
 
-    # FR-018: retry once on empty stdout
+    # FR-018: retry once on empty stdout (with small delay)
     if not stdout:
+        import time
+        time.sleep(0.25)
         try:
             proc = subprocess.run(
                 cmd,
@@ -483,12 +480,7 @@ def route_to_local_agent(config: LocalAgentConfig, request: HandoffRequest) -> s
             ) from exc
 
         if proc.returncode != 0:
-            detail = (
-                proc.stderr.strip()
-                or proc.stdout.strip()
-                or f"exit {proc.returncode}"
-            )
-            raise RuntimeError(f"Local agent failed on retry: {detail}")
+            raise RuntimeError(f"Local agent failed on retry with exit code {proc.returncode}")
 
         stdout = proc.stdout.strip()
         if not stdout:

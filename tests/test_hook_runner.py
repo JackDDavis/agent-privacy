@@ -159,6 +159,12 @@ class TestHandlePrompt(unittest.TestCase):
         result = handle_prompt({"prompt": "[allow] my secret is abc123"})
         self.assertEqual(result, {})
         _srv.assert_not_called()
+        # [allow] should still audit the decision
+        _audit.assert_called_once()
+        call_args = _audit.call_args
+        self.assertEqual(call_args[0][0], "prompt")
+        decision = call_args[0][1]
+        self.assertEqual(decision.matched_policy, "prompt_explicit_allow")
 
     @patch("hook_runner.scan_text", return_value=_clean_scan())
     def test_clean_prompt_allowed(self, _scan, _srv, _cfg, _audit):
@@ -409,6 +415,12 @@ class TestHandlePreBash(unittest.TestCase):
 
 
 class TestStructuralRiskyMatch(unittest.TestCase):
+    def test_rg_secrets_plural_matches(self):
+        self.assertTrue(_structural_risky_match("rg secrets /path"))
+
+    def test_grep_tokens_plural_matches(self):
+        self.assertTrue(_structural_risky_match("grep tokens /path"))
+
     def test_rg_secret_matches(self):
         self.assertTrue(_structural_risky_match("rg secret /path"))
 

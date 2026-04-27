@@ -7,7 +7,7 @@ import re
 import sys
 from typing import Any
 
-from hook_models import HookAction, HandoffRequest, MinimalSafeResult, RiskLevel
+from hook_models import HookAction, HandoffRequest, MinimalSafeResult, PolicyDecisionResponse, RiskLevel
 from hook_policy import (
     ensure_server,
     scan_text,
@@ -116,8 +116,13 @@ def handle_prompt(payload: dict) -> dict:
 
     prefix, stripped = _detect_prefix(prompt)
 
-    # [allow] prefix -> pass through immediately
+    # [allow] prefix -> pass through (user explicitly chose allow)
     if prefix == "allow":
+        audit_decision("prompt", PolicyDecisionResponse(
+            action=HookAction.ALLOW,
+            matched_policy="prompt_explicit_allow",
+            reason="User explicitly allowed prompt with [allow] prefix.",
+        ))
         return {}
 
     # Ensure filter service
@@ -278,10 +283,10 @@ def handle_tool_output(payload: dict) -> dict:
 # ---------------------------------------------------------------------------
 
 _RISKY_COMMAND_PATTERNS = [
-    re.compile(r"\brg\b.*\b(secret|token|password|apikey|api_key)\b", re.IGNORECASE),
-    re.compile(r"\bgrep\b.*\b(secret|token|password|apikey|api_key)\b", re.IGNORECASE),
+    re.compile(r"\brg\b.*\b(secrets?|tokens?|passwords?|apikeys?|api_keys?)\b", re.IGNORECASE),
+    re.compile(r"\bgrep\b.*\b(secrets?|tokens?|passwords?|apikeys?|api_keys?)\b", re.IGNORECASE),
     re.compile(r"\bcat\b.*\.(env|pem|key|secret)", re.IGNORECASE),
-    re.compile(r"\bcurl\b.*\b(secret|token|password|apikey|api_key)\b", re.IGNORECASE),
+    re.compile(r"\bcurl\b.*\b(secrets?|tokens?|passwords?|apikeys?|api_keys?)\b", re.IGNORECASE),
 ]
 
 
@@ -386,9 +391,9 @@ def main() -> None:
 
     try:
         result = handler(payload)
-    except Exception as exc:
+    except Exception:
         print(
-            json.dumps({"continue": False, "stopReason": f"[PII GUARD] Internal error: {exc}"}),
+            json.dumps({"continue": False, "stopReason": "[PII GUARD] Internal error -- blocked for safety."}),
             flush=True,
         )
         sys.exit(0)
