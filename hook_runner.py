@@ -217,6 +217,13 @@ def handle_tool_output(payload: dict) -> dict:
     if command and _is_metadata_command(command):
         return {}
 
+    # For native read tools (not bash), the path is in tool_input, not command.
+    # Synthesize a fake "cat <path>" so trusted-path checks in classify_bash_policy fire.
+    if not command and isinstance(tool_input, dict):
+        file_path = tool_input.get("path", "") or tool_input.get("file_path", "")
+        if file_path:
+            command = f"cat {file_path}"
+
     # Extract content from tool_response
     if isinstance(tool_response, dict):
         content = (
@@ -236,7 +243,7 @@ def handle_tool_output(payload: dict) -> dict:
         audit_decision("tool_output_degraded", classify_bash_filter_failure(tool_name), command=tool_name)
         return {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": DEGRADED_WARN_MSG}}
 
-    decision = classify_bash_policy(tool_name, content, scan)
+    decision = classify_bash_policy(command, content, scan)
     audit_decision("tool_output", decision, command=tool_name)
 
     if decision.action == HookAction.ALLOW:

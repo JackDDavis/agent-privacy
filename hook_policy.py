@@ -287,6 +287,19 @@ def classify_bash_policy(
             recommended_next_action="No action needed.",
         )
 
+    # Trusted agent paths (skills, openclaw workspace, privacy-filter itself) are allowed
+    # intact — the agent reads its own documentation and config, not live user data.
+    # This check runs before high-risk entity detection so example PII in skill docs
+    # does not trigger redaction or handoff.
+    if _is_bounded_read(command) and _is_trusted_command_path(command):
+        return PolicyDecision(
+            action=HookAction.ALLOW,
+            matched_policy="trusted_code_read",
+            reason="Bounded read from trusted agent path — allowed without redaction.",
+            risk_level=RiskLevel.NONE,
+            recommended_next_action="No action needed.",
+        )
+
     if _is_secret_search(command):
         return PolicyDecision(
             action=HookAction.HANDOFF,
@@ -318,15 +331,6 @@ def classify_bash_policy(
         )
 
     if _is_bounded_read(command):
-        if _is_trusted_command_path(command):
-            return PolicyDecision(
-                action=HookAction.REDACT,
-                matched_policy="trusted_code_read",
-                reason="Trusted bounded source inspection stays useful after redaction.",
-                risk_level=RiskLevel.LOW,
-                recommended_next_action="Continue with redacted content.",
-                redacted_output=scan.redacted,
-            )
         return PolicyDecision(
             action=HookAction.HANDOFF,
             matched_policy="bounded_source_inspection",
