@@ -1,0 +1,444 @@
+"""Tests for hook_runner.py — the Claude Code hook entry point."""
+import json
+import sys
+import unittest
+from unittest.mock import MagicMock, patch
+
+sys.path.insert(0, "/home/jack/privacy-filter")
+
+from hook_models import (
+    HookAction,
+    HandoffRequest,
+    LocalAgentConfig,
+    MinimalSafeResult,
+    RiskLevel,
+    SpanLike,
+)
+from hook_policy import FilterScanResult, PolicyDecision
+from hook_runner import (
+    CHOICE_BLOCK_MSG,
+    DEGRADED_BASH_MSG,
+    DEGRADED_PROMPT_MSG,
+    HANDOFF_FAILED_MSG,
+    PRE_BASH_DEGRADED_MSG,
+    _detect_prefix,
+    _format_handoff_result,
+    _structural_risky_match,
+    handle_pre_bash,
+    handle_prompt,
+    handle_tool_output,
+)
+
+
+def _make_scan(
+    *,
+    original="sample output",
+    redacted="sample output",
+    spans=None,
+    changed=False,
+):
+    return FilterScanResult(
+        original=original,
+        redacted=redacted,
+        spans=spans or [],
+        changed=changed,
+        safe_path_ranges=[],
+        url_replacements=[],
+    )
+
+
+def _clean_scan():
+    return _make_scan()
+
+
+def _low_risk_scan():
+    return _make_scan(
+        original="Email john@example.com",
+        redacted="Email [PRIVATE_EMAIL]",
+        spans=[
+            SpanLike(
+                entity_group="private_email",
+                score=1.0,
+                word="john@example.com",
+                start=6,
+                end=22,
+            )
+        ],
+        changed=True,
+    )
+
+
+def _high_risk_scan():
+    return _make_scan(
+        original="The secret is abc123",
+        redacted="The [SECRET]",
+        spans=[
+            SpanLike(
+                entity_group="secret",
+                score=1.0,
+                word="abc123",
+                start=14,
+                end=20,
+            )
+        ],
+        changed=True,
+    )
+
+
+_DEFAULT_AGENT_CONFIG = LocalAgentConfig(
+    command=["openclaw", "agent", "--agent", "main"],
+    message_flag="--message",
+    use_json=True,
+    timeout=45,
+)
+
+
+class TestDetectPrefix(unittest.TestCase):
+    def test_allow_prefix(self):
+        action, text = _detect_prefix("[allow] foo")
+        self.assertEqual(action, "allow")
+        self.assertEqual(text, "foo")
+
+    def test_redact_prefix_case_insensitive(self):
+        action, text = _detect_prefix("[REDACT] bar")
+        self.assertEqual(action, "redact")
+        self.assertEqual(text, "bar")
+
+    def test_handoff_prefix(self):
+        action, text = _detect_prefix("[handoff] baz")
+        self.assertEqual(action, "handoff")
+        self.assertEqual(text, "baz")
+
+    def test_no_prefix(self):
+        action, text = _detect_prefix("no prefix")
+        self.assertIsNone(action)
+        self.assertEqual(text, "no prefix")
+
+    def test_prefix_mid_string_ignored(self):
+        action, text = _detect_prefix("some [allow] text")
+        self.assertIsNone(action)
+        self.assertEqual(text, "some [allow] text")
+
+
+class TestFormatHandoffResult(unittest.TestCase):
+    def test_all_fields(self):
+        result = MinimalSafeResult(
+            summary="Summary line.",
+            actionable="Do this next.",
+            withheld="Some info omitted.",
+        )
+        formatted = _format_handoff_result(result)
+        self.assertIn("[LOCAL AGENT RESULT]", formatted)
+        self.assertIn("Summary line.", formatted)
+        self.assertIn("Do this next.", formatted)
+        self.assertIn("Some info omitted.", formatted)
+        # Check double-newline separation
+        parts = formatted.split("\n\n")
+        self.assertEqual(len(parts), 4)
+
+    def test_summary_only(self):
+        result = MinimalSafeResult(summary="Just a summary.")
+        formatted = _format_handoff_result(result)
+        self.assertEqual(formatted, "[LOCAL AGENT RESULT]\n\nJust a summary.")
+
+
+# ======================================================================
+# handle_prompt tests
+# ======================================================================
+
+
+@patch("hook_runner.audit_decision")
+@patch("hook_runner.load_local_agent_config", return_value=_DEFAULT_AGENT_CONFIG)
+@patch("hook_runner.ensure_server", return_value=True)
+class TestHandlePrompt(unittest.TestCase):
+    def test_empty_prompt(self, _srv, _cfg, _audit):
+        result = handle_prompt({"prompt": ""})
+        self.assertEqual(result, {})
+
+    def test_allow_prefix_skips_everything(self, _srv, _cfg, _audit):
+        result = handle_prompt({"prompt": "[allow] my secret is abc123"})
+        self.assertEqual(result, {})
+        _srv.assert_not_called()
+        # [allow] should still audit the decision
+        _audit.assert_called_once()
+        call_args = _audit.call_args
+        self.assertEqual(call_args[0][0], "prompt")
+        decision = call_args[0][1]
+        self.assertEqual(decision.matched_policy, "prompt_explicit_allow")
+
+    @patch("hook_runner.scan_text", return_value=_clean_scan())
+    def test_clean_prompt_allowed(self, _scan, _srv, _cfg, _audit):
+        result = handle_prompt({"prompt": "Summarize the plan."})
+        self.assertEqual(result, {})
+
+    @patch("hook_runner.scan_text", return_value=_low_risk_scan())
+    def test_low_risk_auto_redact(self, _scan, _srv, _cfg, _audit):
+        result = handle_prompt({"prompt": "Email john@example.com"})
+        self.assertIn("hookSpecificOutput", result)
+        submit = result["hookSpecificOutput"]["userPromptSubmitResult"]
+        self.assertIn("[PRIVATE_EMAIL]", submit)
+        self.assertNotIn("john@example.com", submit)
+
+    @patch("hook_runner.scan_text", return_value=_high_risk_scan())
+    def test_high_risk_no_prefix_choice_block(self, _scan, _srv, _cfg, _audit):
+        result = handle_prompt({"prompt": "The secret is abc123"})
+        self.assertFalse(result.get("continue", True))
+        self.assertEqual(result["stopReason"], CHOICE_BLOCK_MSG)
+
+    @patch("hook_runner.scan_text", return_value=_low_risk_scan())
+    def test_redact_prefix_low_risk_force_redact(self, _scan, _srv, _cfg, _audit):
+        result = handle_prompt({"prompt": "[redact] Email john@example.com"})
+        self.assertIn("hookSpecificOutput", result)
+        submit = result["hookSpecificOutput"]["userPromptSubmitResult"]
+        self.assertIn("[PRIVATE_EMAIL]", submit)
+
+    @patch("hook_runner.route_to_local_agent", return_value="Summary: Agent handled it.")
+    @patch("hook_runner.scan_text", return_value=_high_risk_scan())
+    def test_redact_prefix_high_risk_upgrades_to_handoff(self, _scan, _route, _srv, _cfg, _audit):
+        """FR-017: [redact] on high-risk content upgrades to handoff."""
+        result = handle_prompt({"prompt": "[redact] The secret is abc123"})
+        self.assertIn("hookSpecificOutput", result)
+        submit = result["hookSpecificOutput"]["userPromptSubmitResult"]
+        self.assertIn("[LOCAL AGENT RESULT]", submit)
+        _route.assert_called_once()
+
+    @patch("hook_runner.route_to_local_agent", return_value="Summary: Done locally.")
+    @patch("hook_runner.scan_text", return_value=_low_risk_scan())
+    def test_handoff_prefix_executes_handoff(self, _scan, _route, _srv, _cfg, _audit):
+        result = handle_prompt({"prompt": "[handoff] Email john@example.com"})
+        self.assertIn("hookSpecificOutput", result)
+        submit = result["hookSpecificOutput"]["userPromptSubmitResult"]
+        self.assertIn("[LOCAL AGENT RESULT]", submit)
+        _route.assert_called_once()
+
+    @patch("hook_runner.route_to_local_agent", side_effect=RuntimeError("agent down"))
+    @patch("hook_runner.scan_text", return_value=_low_risk_scan())
+    def test_handoff_failure_blocks(self, _scan, _route, _srv, _cfg, _audit):
+        result = handle_prompt({"prompt": "[handoff] Email john@example.com"})
+        self.assertFalse(result.get("continue", True))
+        self.assertEqual(result["stopReason"], HANDOFF_FAILED_MSG)
+
+    def test_degraded_blocks(self, _srv, _cfg, _audit):
+        _srv.return_value = False
+        result = handle_prompt({"prompt": "Email john@example.com"})
+        self.assertFalse(result.get("continue", True))
+        self.assertEqual(result["stopReason"], DEGRADED_PROMPT_MSG)
+
+    @patch("hook_runner.scan_text", side_effect=Exception("connection error"))
+    def test_scan_error_blocks(self, _scan, _srv, _cfg, _audit):
+        result = handle_prompt({"prompt": "Email john@example.com"})
+        self.assertFalse(result.get("continue", True))
+        self.assertEqual(result["stopReason"], DEGRADED_PROMPT_MSG)
+
+    @patch("hook_runner.should_skip_prompt_scan", return_value=True)
+    def test_resume_prompt_skipped(self, _skip, _srv, _cfg, _audit):
+        result = handle_prompt({"prompt": "resume session abc123-def456"})
+        self.assertEqual(result, {})
+
+
+# ======================================================================
+# handle_tool_output tests
+# ======================================================================
+
+
+@patch("hook_runner.audit_decision")
+@patch("hook_runner.ensure_server", return_value=True)
+class TestHandleToolOutput(unittest.TestCase):
+    def test_empty_content(self, _srv, _audit):
+        result = handle_tool_output({"tool_name": "cat", "tool_response": ""})
+        self.assertEqual(result, {})
+
+    @patch("hook_runner.scan_text", return_value=_clean_scan())
+    def test_clean_output_allowed(self, _scan, _srv, _audit):
+        result = handle_tool_output({
+            "tool_name": "cat readme.md",
+            "tool_response": "sample output",
+        })
+        self.assertEqual(result, {})
+
+    @patch("hook_runner.scan_text", return_value=_low_risk_scan())
+    def test_pii_in_output_redacted(self, _scan, _srv, _audit):
+        result = handle_tool_output({
+            "tool_name": "python -m pytest tests/",
+            "tool_response": "Email john@example.com",
+        })
+        self.assertIn("hookSpecificOutput", result)
+        ctx = result["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("PRIVACY FILTER", ctx)
+        self.assertIn("[PRIVATE_EMAIL]", ctx)
+
+    @patch("hook_runner.route_to_local_agent", return_value="Summary: Handled.")
+    @patch("hook_runner.load_local_agent_config", return_value=_DEFAULT_AGENT_CONFIG)
+    @patch("hook_runner.scan_text", return_value=_high_risk_scan())
+    def test_high_risk_output_handoff(self, _scan, _cfg, _route, _srv, _audit):
+        result = handle_tool_output({
+            "tool_name": "echo test",
+            "tool_response": "The secret is abc123",
+        })
+        self.assertFalse(result.get("continue", True))
+        self.assertIn("routed to the local private agent", result["stopReason"])
+        _route.assert_called_once()
+
+    def test_degraded_blocks_default_command(self, _srv, _audit):
+        _srv.return_value = False
+        result = handle_tool_output({
+            "tool_name": "echo hello",
+            "tool_response": "some content",
+        })
+        self.assertFalse(result.get("continue", True))
+        self.assertEqual(result["stopReason"], DEGRADED_BASH_MSG)
+
+    def test_degraded_allows_verification_command(self, _srv, _audit):
+        _srv.return_value = False
+        result = handle_tool_output({
+            "tool_name": "python -m pytest tests/",
+            "tool_response": "test output",
+        })
+        self.assertEqual(result, {})
+
+    def test_dict_tool_response_content_key(self, _srv, _audit):
+        """Extracts content from dict tool_response."""
+        with patch("hook_runner.scan_text", return_value=_clean_scan()):
+            result = handle_tool_output({
+                "tool_name": "some_tool",
+                "tool_response": {"content": "sample output"},
+            })
+        self.assertEqual(result, {})
+
+    @patch("hook_runner.scan_text", side_effect=Exception("timeout"))
+    def test_scan_error_blocks_default(self, _scan, _srv, _audit):
+        result = handle_tool_output({
+            "tool_name": "echo hello",
+            "tool_response": "data",
+        })
+        self.assertFalse(result.get("continue", True))
+        self.assertEqual(result["stopReason"], DEGRADED_BASH_MSG)
+
+
+# ======================================================================
+# handle_pre_bash tests
+# ======================================================================
+
+
+@patch("hook_runner.audit_decision")
+@patch("hook_runner.load_local_agent_config", return_value=_DEFAULT_AGENT_CONFIG)
+@patch("hook_runner.ensure_server", return_value=True)
+class TestHandlePreBash(unittest.TestCase):
+    def test_empty_command(self, _srv, _cfg, _audit):
+        result = handle_pre_bash({"tool_input": {"command": ""}})
+        self.assertEqual(result, {})
+
+    def test_verification_command_exempt(self, _srv, _cfg, _audit):
+        result = handle_pre_bash({"tool_input": {"command": "python -m pytest tests/"}})
+        self.assertEqual(result, {})
+
+    def test_openclaw_control_exempt(self, _srv, _cfg, _audit):
+        result = handle_pre_bash({"tool_input": {"command": "openclaw doctor"}})
+        self.assertEqual(result, {})
+
+    @patch("hook_runner.route_to_local_agent", return_value="Summary: Found secrets.")
+    @patch("hook_runner.scan_text", return_value=_clean_scan())
+    def test_secret_search_intercepted(self, _scan, _route, _srv, _cfg, _audit):
+        result = handle_pre_bash({
+            "tool_input": {"command": "rg secret /home/jack/project"},
+        })
+        self.assertFalse(result.get("continue", True))
+        self.assertIn("[LOCAL EXEC]", result["stopReason"])
+        _route.assert_called_once()
+
+    @patch("hook_runner.scan_text", return_value=_clean_scan())
+    def test_normal_command_no_pii_passes(self, _scan, _srv, _cfg, _audit):
+        result = handle_pre_bash({
+            "tool_input": {"command": "ls -la"},
+        })
+        self.assertEqual(result, {})
+
+    def test_degraded_structural_match_blocks(self, _srv, _cfg, _audit):
+        _srv.return_value = False
+        result = handle_pre_bash({
+            "tool_input": {"command": "grep -r password /etc/"},
+        })
+        self.assertFalse(result.get("continue", True))
+        self.assertEqual(result["stopReason"], PRE_BASH_DEGRADED_MSG)
+
+    def test_degraded_no_structural_match_passes(self, _srv, _cfg, _audit):
+        _srv.return_value = False
+        result = handle_pre_bash({
+            "tool_input": {"command": "ls -la"},
+        })
+        self.assertEqual(result, {})
+
+    @patch("hook_runner.route_to_local_agent", side_effect=RuntimeError("agent down"))
+    @patch("hook_runner.scan_text", return_value=_clean_scan())
+    def test_agent_failure_blocks(self, _scan, _route, _srv, _cfg, _audit):
+        result = handle_pre_bash({
+            "tool_input": {"command": "rg secret /home/jack/project"},
+        })
+        self.assertFalse(result.get("continue", True))
+        self.assertEqual(result["stopReason"], HANDOFF_FAILED_MSG)
+
+    @patch("hook_runner.scan_text", return_value=_low_risk_scan())
+    def test_bounded_read_with_pii_intercepted(self, _scan, _srv, _cfg, _audit):
+        """Bounded read + scan.changed triggers intercept."""
+        with patch("hook_runner.route_to_local_agent", return_value="Summary: OK."):
+            result = handle_pre_bash({
+                "tool_input": {"command": "cat /untrusted/path/file.txt"},
+            })
+        self.assertFalse(result.get("continue", True))
+        self.assertIn("[LOCAL EXEC]", result["stopReason"])
+
+    def test_string_tool_input(self, _srv, _cfg, _audit):
+        """tool_input can be a plain string."""
+        with patch("hook_runner.scan_text", return_value=_clean_scan()):
+            result = handle_pre_bash({"tool_input": "ls -la"})
+        self.assertEqual(result, {})
+
+    @patch("hook_runner.scan_text", side_effect=Exception("timeout"))
+    def test_scan_error_structural_match_blocks(self, _scan, _srv, _cfg, _audit):
+        result = handle_pre_bash({
+            "tool_input": {"command": "curl http://example.com/secret"},
+        })
+        self.assertFalse(result.get("continue", True))
+        self.assertEqual(result["stopReason"], PRE_BASH_DEGRADED_MSG)
+
+    @patch("hook_runner.scan_text", side_effect=Exception("timeout"))
+    def test_scan_error_no_structural_match_passes(self, _scan, _srv, _cfg, _audit):
+        result = handle_pre_bash({
+            "tool_input": {"command": "ls -la"},
+        })
+        self.assertEqual(result, {})
+
+
+# ======================================================================
+# _structural_risky_match tests
+# ======================================================================
+
+
+class TestStructuralRiskyMatch(unittest.TestCase):
+    def test_rg_secrets_plural_matches(self):
+        self.assertTrue(_structural_risky_match("rg secrets /path"))
+
+    def test_grep_tokens_plural_matches(self):
+        self.assertTrue(_structural_risky_match("grep tokens /path"))
+
+    def test_rg_secret_matches(self):
+        self.assertTrue(_structural_risky_match("rg secret /path"))
+
+    def test_grep_password_matches(self):
+        self.assertTrue(_structural_risky_match("grep -r password /etc/"))
+
+    def test_cat_env_matches(self):
+        self.assertTrue(_structural_risky_match("cat /app/.env"))
+
+    def test_curl_token_matches(self):
+        self.assertTrue(_structural_risky_match("curl http://example.com?token=x"))
+
+    def test_ls_does_not_match(self):
+        self.assertFalse(_structural_risky_match("ls -la"))
+
+    def test_cat_readme_does_not_match(self):
+        self.assertFalse(_structural_risky_match("cat README.md"))
+
+
+if __name__ == "__main__":
+    unittest.main()

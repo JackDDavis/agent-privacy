@@ -1,0 +1,567 @@
+from __future__ import annotations
+
+import fcntl
+import json
+import re
+import subprocess
+import time
+from pathlib import Path
+from typing import Any
+
+import requests
+from hook_models import (
+    AuditEntry,
+    FilterScanResponse,
+    HandoffRequest,
+    HookAction,
+    LocalAgentConfig,
+    MinimalSafeResult,
+    PolicyDecisionResponse,
+    RiskLevel,
+)
+
+PRIVACY_FILTER_DIR = Path("/home/jack/privacy-filter")
+UVICORN = PRIVACY_FILTER_DIR / ".venv/bin/uvicorn"
+HEALTH_URL = "http://localhost:8005/health"
+FILTER_URL = "http://localhost:8005/filter"
+LOG_PATH = Path("/tmp/privacy-filter.log")
+START_LOCK_PATH = Path("/tmp/privacy-filter-start.lock")
+AUDIT_LOG_PATH = Path("/tmp/privacy-hook-decisions.jsonl")
+SESSION_ID_RE = re.compile(r"\b[a-f0-9]{8,}(?:-[a-f0-9]{4,}){1,}\b", re.IGNORECASE)
+BOUNDED_READ_COMMANDS = ("sed", "cat", "rg", "head", "tail", "ls", "find", "stat")
+VERIFICATION_COMMANDS = ("pytest", "unittest", "tox", "nox", "ruff", "mypy")
+TRUSTED_PATH_PREFIXES = (
+    "/home/jack/.openclaw/workspace/",
+    "/home/jack/.openclaw/",
+    "/home/jack/.codex/skills/",
+    "/home/jack/.codex/plugins/cache/",
+    "/home/jack/privacy-filter/",
+)
+HIGH_RISK_ENTITY_GROUPS = {"secret", "account_number"}
+OPENCLAW_COMMANDS = (
+    ("openclaw", "agent"),
+    ("openclaw", "doctor"),
+    ("openclaw", "gateway"),
+    ("openclaw", "sessions"),
+)
+
+OPENCLAW_DEFAULT = LocalAgentConfig(
+    command=["openclaw", "agent", "--agent", "main"],
+    message_flag="--message",
+    use_json=True,
+    timeout=45,
+)
+AGENT_CONFIG_PATH = Path.home() / ".config" / "privacy-filter" / "agent.json"
+
+FilterScanResult = FilterScanResponse
+PolicyDecision = PolicyDecisionResponse
+
+
+def audit_decision(
+    source: str,
+    decision: PolicyDecision,
+    *,
+    command: str = "",
+    metadata: dict[str, Any] | None = None,
+) -> None:
+    meta = metadata or {}
+    meta["degraded"] = decision.degraded
+    meta["risk_level"] = (
+        decision.risk_level.value
+        if isinstance(decision.risk_level, RiskLevel)
+        else decision.risk_level
+    )
+    entry = AuditEntry(
+        timestamp=time.time(),
+        source=source,
+        action=decision.action,
+        matched_policy=decision.matched_policy,
+        reason=decision.reason,
+        command=command,
+        metadata=meta,
+    )
+    with AUDIT_LOG_PATH.open("a", encoding="utf-8") as handle:
+        handle.write(
+            json.dumps(entry.model_dump(mode="json"), ensure_ascii=True) + "\n"
+        )
+
+
+def ensure_server() -> bool:
+    try:
+        requests.get(HEALTH_URL, timeout=1).raise_for_status()
+        return True
+    except Exception:
+        pass
+
+    with START_LOCK_PATH.open("w", encoding="utf-8") as lock_file:
+        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+        try:
+            requests.get(HEALTH_URL, timeout=1).raise_for_status()
+            return True
+        except Exception:
+            pass
+
+        with LOG_PATH.open("ab") as log_file:
+            subprocess.Popen(
+                [str(UVICORN), "main:app", "--host", "127.0.0.1", "--port", "8005"],
+                cwd=PRIVACY_FILTER_DIR,
+                stdout=log_file,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+
+        for _ in range(30):
+            time.sleep(1)
+            try:
+                requests.get(HEALTH_URL, timeout=1).raise_for_status()
+                return True
+            except Exception:
+                continue
+
+    return False
+
+
+def scan_text(text: str, *, mask: str = "[REDACTED]") -> FilterScanResult:
+    response = requests.post(
+        FILTER_URL,
+        json={"text": text, "mask_char": mask},
+        timeout=30,
+    )
+    response.raise_for_status()
+    return FilterScanResult.model_validate(response.json())
+
+
+def should_skip_prompt_scan(prompt: str) -> bool:
+    stripped = prompt.strip()
+    lowered = stripped.lower()
+
+    resume_markers = (
+        lowered.startswith("resume "),
+        lowered.startswith("/resume "),
+        lowered.startswith("codex resume "),
+        "resume session" in lowered,
+    )
+    if not any(resume_markers):
+        return False
+
+    return bool(SESSION_ID_RE.search(stripped) or "session id" in lowered)
+
+
+def is_openclaw_control_command(command: str) -> bool:
+    parts = tuple(command.strip().split()[:2])
+    if parts in OPENCLAW_COMMANDS:
+        return True
+    stripped = command.strip()
+    return "ps -ef" in stripped and any(
+        token in stripped for token in ("openclaw", "ollama", "node")
+    )
+
+
+def _command_name(command: str) -> str:
+    return command.strip().split()[0] if command.strip() else ""
+
+
+def _is_bounded_read(command: str) -> bool:
+    return _command_name(command) in BOUNDED_READ_COMMANDS
+
+
+def _is_verification_command(command: str) -> bool:
+    lowered = command.lower()
+    return any(token in lowered for token in VERIFICATION_COMMANDS)
+
+
+def _is_secret_search(command: str) -> bool:
+    lowered = command.lower()
+    return _command_name(command) == "rg" and any(
+        token in lowered
+        for token in ("secret", "token", "password", "apikey", "api_key")
+    )
+
+
+def _is_trusted_command_path(command: str) -> bool:
+    return any(prefix in command for prefix in TRUSTED_PATH_PREFIXES)
+
+
+def _has_high_risk_entity(scan: FilterScanResult) -> bool:
+    for span in scan.spans:
+        entity_group = getattr(span, "entity_group", None)
+        if entity_group is None and isinstance(span, dict):
+            entity_group = span.get("entity_group")
+        if entity_group in HIGH_RISK_ENTITY_GROUPS:
+            return True
+    return False
+
+
+# ---------------------------------------------------------------------------
+# Prompt classification
+# ---------------------------------------------------------------------------
+
+
+def classify_prompt_policy(prompt: str, scan: FilterScanResult) -> PolicyDecision:
+    if not scan.changed:
+        return PolicyDecision(
+            action=HookAction.ALLOW,
+            matched_policy="prompt_clean",
+            reason="Prompt text passed through the privacy filter unchanged.",
+            risk_level=RiskLevel.NONE,
+            recommended_next_action="No action needed.",
+        )
+
+    if _has_high_risk_entity(scan):
+        return PolicyDecision(
+            action=HookAction.HANDOFF,
+            matched_policy="prompt_sensitive_content",
+            reason="Prompt contains high-risk sensitive content and should stay on the local private path.",
+            risk_level=RiskLevel.HIGH,
+            recommended_next_action="Route to local agent.",
+            user_choices=["handoff"],
+            redacted_output=None,
+        )
+
+    return PolicyDecision(
+        action=HookAction.REDACT,
+        matched_policy="prompt_sensitive_content",
+        reason="Prompt contains sensitive content that can be safely redacted.",
+        risk_level=RiskLevel.LOW,
+        recommended_next_action="Continue with redacted content.",
+        user_choices=["allow", "redact", "handoff"],
+        redacted_output=scan.redacted,
+    )
+
+
+def classify_prompt_filter_failure(prompt: str) -> PolicyDecision:
+    return PolicyDecision(
+        action=HookAction.BLOCK,
+        matched_policy="prompt_filter_unavailable",
+        reason="Prompt could not be scanned; blocking until the privacy filter is restored.",
+        degraded=True,
+        risk_level=RiskLevel.HIGH,
+        recommended_next_action="Restart the privacy filter service and retry.",
+        user_choices=None,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Bash classification
+# ---------------------------------------------------------------------------
+
+
+def classify_bash_policy(
+    command: str, content: str, scan: FilterScanResult
+) -> PolicyDecision:
+    if is_openclaw_control_command(command):
+        return PolicyDecision(
+            action=HookAction.ALLOW,
+            matched_policy="openclaw_control_output",
+            reason="Trusted OpenClaw control output is allowed as-is.",
+            risk_level=RiskLevel.NONE,
+            recommended_next_action="No action needed.",
+        )
+
+    if not scan.changed:
+        return PolicyDecision(
+            action=HookAction.ALLOW,
+            matched_policy="no_sensitive_change",
+            reason="Bash output passed through the privacy filter unchanged.",
+            risk_level=RiskLevel.NONE,
+            recommended_next_action="No action needed.",
+        )
+
+    if _is_secret_search(command):
+        return PolicyDecision(
+            action=HookAction.HANDOFF,
+            matched_policy="secret_search",
+            reason="Secret-oriented extraction should stay on the local private path.",
+            risk_level=RiskLevel.HIGH,
+            recommended_next_action="Route to local agent.",
+            user_choices=["handoff"],
+        )
+
+    if _has_high_risk_entity(scan):
+        return PolicyDecision(
+            action=HookAction.HANDOFF,
+            matched_policy="high_risk_entities",
+            reason="Detected high-risk sensitive entities in Bash output.",
+            risk_level=RiskLevel.HIGH,
+            recommended_next_action="Route to local agent.",
+            user_choices=["handoff"],
+        )
+
+    if _is_verification_command(command):
+        return PolicyDecision(
+            action=HookAction.REDACT,
+            matched_policy="verification_output",
+            reason="Verification output stays useful after automatic redaction.",
+            risk_level=RiskLevel.LOW,
+            recommended_next_action="Continue with redacted content.",
+            redacted_output=scan.redacted,
+        )
+
+    if _is_bounded_read(command):
+        if _is_trusted_command_path(command):
+            return PolicyDecision(
+                action=HookAction.REDACT,
+                matched_policy="trusted_code_read",
+                reason="Trusted bounded source inspection stays useful after redaction.",
+                risk_level=RiskLevel.LOW,
+                recommended_next_action="Continue with redacted content.",
+                redacted_output=scan.redacted,
+            )
+        return PolicyDecision(
+            action=HookAction.HANDOFF,
+            matched_policy="bounded_source_inspection",
+            reason="Untrusted bounded source inspection should stay on the local private path.",
+            risk_level=RiskLevel.MEDIUM,
+            recommended_next_action="Route to local agent.",
+        )
+
+    return PolicyDecision(
+        action=HookAction.REDACT,
+        matched_policy="default_redaction",
+        reason="Bash output remains useful after automatic redaction.",
+        risk_level=RiskLevel.LOW,
+        recommended_next_action="Continue with redacted content.",
+        redacted_output=scan.redacted,
+    )
+
+
+def classify_bash_filter_failure(command: str) -> PolicyDecision:
+    if is_openclaw_control_command(command):
+        return PolicyDecision(
+            action=HookAction.ALLOW,
+            matched_policy="openclaw_control_output",
+            reason="Trusted OpenClaw control output bypasses privacy scanning.",
+            risk_level=RiskLevel.NONE,
+            recommended_next_action="No action needed.",
+            degraded=False,
+        )
+
+    if _is_verification_command(command):
+        return PolicyDecision(
+            action=HookAction.ALLOW,
+            matched_policy="degraded_verification_output",
+            reason="Verification output is allowed while the filter service is degraded.",
+            risk_level=RiskLevel.NONE,
+            recommended_next_action="No action needed.",
+            degraded=False,
+        )
+
+    if _is_bounded_read(command) and _is_trusted_command_path(command):
+        return PolicyDecision(
+            action=HookAction.ALLOW,
+            matched_policy="degraded_trusted_source",
+            reason="Trusted bounded source inspection is allowed while the filter service is degraded.",
+            risk_level=RiskLevel.NONE,
+            recommended_next_action="No action needed.",
+            degraded=False,
+        )
+
+    return PolicyDecision(
+        action=HookAction.BLOCK,
+        matched_policy="bash_filter_unavailable",
+        reason="Bash output could not be scanned; blocking until the privacy filter is restored.",
+        degraded=True,
+        risk_level=RiskLevel.HIGH,
+        recommended_next_action="Restart the privacy filter service and retry.",
+        user_choices=None,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Handoff message helpers
+# ---------------------------------------------------------------------------
+
+
+def build_handoff_message(
+    *, source: str, command: str, content: str, reason: str
+) -> str:
+    return "\n".join(
+        [
+            "A2A Request:",
+            f"Task: Process sensitive {source} locally and return only what is needed to continue the current coding task.",
+            f"Needed context: The current workflow classified this payload as {reason}",
+            f"Sensitive fields: Full raw {source} content follows.",
+            "Allowed return: concise answer, minimal evidence, and any withheld-details note that matters.",
+            "Output shape: short summary, actionable details, withheld note if applicable.",
+            "",
+            f"Command: {command or '(none)'}",
+            f"Raw {source} content:",
+            content,
+        ]
+    )
+
+
+def _extract_openclaw_text(payload: Any) -> str:
+    if isinstance(payload, str):
+        return payload
+    if isinstance(payload, list):
+        parts = [_extract_openclaw_text(item) for item in payload]
+        return "\n".join(part for part in parts if part)
+    if isinstance(payload, dict):
+        payloads = payload.get("payloads")
+        if payloads:
+            return _extract_openclaw_text(payloads)
+        for key in (
+            "reply",
+            "message",
+            "output",
+            "content",
+            "text",
+            "response",
+            "result",
+        ):
+            value = payload.get(key)
+            if value:
+                return _extract_openclaw_text(value)
+        return json.dumps(payload, ensure_ascii=True)
+    return str(payload)
+
+
+def format_prompt_handoff_message() -> str:
+    return "[PII GUARD] Prompt was automatically handed to the local OpenClaw agent."
+
+
+# ---------------------------------------------------------------------------
+# Local agent config / routing
+# ---------------------------------------------------------------------------
+
+
+def load_local_agent_config() -> LocalAgentConfig:
+    try:
+        raw = AGENT_CONFIG_PATH.read_text(encoding="utf-8")
+        data = json.loads(raw)
+        return LocalAgentConfig(**data)
+    except (FileNotFoundError, json.JSONDecodeError, Exception):
+        return OPENCLAW_DEFAULT
+
+
+def route_to_local_agent(config: LocalAgentConfig, request: HandoffRequest) -> str:
+    message = build_handoff_message(
+        source=request.source,
+        command=request.command,
+        content=request.content,
+        reason=request.reason,
+    )
+
+    cmd = list(config.command)
+    if config.use_json:
+        cmd.append("--json")
+    cmd.extend([config.message_flag, message])
+
+    try:
+        proc = subprocess.run(
+            cmd, capture_output=True, text=True, timeout=config.timeout, check=False
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(
+            f"Local agent timed out after {config.timeout}s"
+        ) from exc
+
+    if proc.returncode != 0:
+        raise RuntimeError(f"Local agent failed with exit code {proc.returncode}")
+
+    stdout = proc.stdout.strip()
+
+    # FR-018: retry once on empty stdout (with small delay)
+    if not stdout:
+        import time
+        time.sleep(0.25)
+        try:
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=config.timeout,
+                check=False,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError(
+                f"Local agent timed out on retry after {config.timeout}s"
+            ) from exc
+
+        if proc.returncode != 0:
+            raise RuntimeError(f"Local agent failed on retry with exit code {proc.returncode}")
+
+        stdout = proc.stdout.strip()
+        if not stdout:
+            raise RuntimeError("Local agent returned empty output after retry")
+
+    try:
+        parsed = json.loads(stdout)
+        return _extract_openclaw_text(parsed)
+    except json.JSONDecodeError:
+        return stdout
+
+
+def route_to_openclaw(
+    *, source: str, command: str, content: str, reason: str
+) -> str:
+    request = HandoffRequest(
+        source=source, command=command, content=content, reason=reason
+    )
+    return route_to_local_agent(OPENCLAW_DEFAULT, request)
+
+
+# ---------------------------------------------------------------------------
+# Payload shaping
+# ---------------------------------------------------------------------------
+
+_SECTION_LABELS = {
+    "summary": "summary",
+    "actionable": "actionable",
+    "answer": "actionable",
+    "result": "actionable",
+    "withheld": "withheld",
+    "omitted": "withheld",
+    "note": "withheld",
+}
+
+
+def shape_return_payload(raw_text: str) -> MinimalSafeResult:
+    if not raw_text or not raw_text.strip():
+        return MinimalSafeResult(
+            summary="No response from local agent.",
+            actionable=None,
+            withheld=None,
+        )
+
+    sections: dict[str, list[str]] = {}
+    current_section: str | None = None
+
+    for line in raw_text.splitlines():
+        stripped = line.strip()
+        matched = False
+        for label, field in _SECTION_LABELS.items():
+            if stripped.lower().startswith(label + ":"):
+                current_section = field
+                remainder = stripped[len(label) + 1 :].strip()
+                sections.setdefault(current_section, [])
+                if remainder:
+                    sections[current_section].append(remainder)
+                matched = True
+                break
+        if not matched and current_section is not None:
+            sections[current_section].append(line)
+
+    if not sections:
+        return MinimalSafeResult(
+            summary=raw_text.strip(),
+            actionable=None,
+            withheld=None,
+        )
+
+    def _join(key: str) -> str | None:
+        lines = sections.get(key)
+        if not lines:
+            return None
+        return "\n".join(lines).strip() or None
+
+    summary = _join("summary")
+    if not summary:
+        summary = raw_text.strip().split("\n")[0]
+
+    return MinimalSafeResult(
+        summary=summary,
+        actionable=_join("actionable"),
+        withheld=_join("withheld"),
+    )

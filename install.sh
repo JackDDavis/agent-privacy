@@ -33,7 +33,7 @@ Description=Privacy Filter Service
 After=network.target
 
 [Service]
-ExecStart=$VENV/bin/uvicorn main:app --host 0.0.0.0 --port 8005
+ExecStart=$VENV/bin/uvicorn main:app --host 127.0.0.1 --port 8005
 WorkingDirectory=$INSTALL_DIR
 Restart=on-failure
 
@@ -48,7 +48,7 @@ fi
 echo ""
 echo "Done. Next steps:"
 echo "  1. Start the server:"
-echo "     $VENV/bin/uvicorn main:app --host 0.0.0.0 --port 8005"
+echo "     $VENV/bin/uvicorn main:app --host 127.0.0.1 --port 8005"
 echo "  Or install as a background service (auto-starts on login):"
 echo "     bash install.sh --service"
 echo ""
