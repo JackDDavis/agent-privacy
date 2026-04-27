@@ -20,7 +20,7 @@ from hook_models import (
     RiskLevel,
 )
 
-PRIVACY_FILTER_DIR = Path("/home/jack/privacy-filter")
+PRIVACY_FILTER_DIR = Path(__file__).resolve().parent
 UVICORN = PRIVACY_FILTER_DIR / ".venv/bin/uvicorn"
 HEALTH_URL = "http://localhost:8005/health"
 FILTER_URL = "http://localhost:8005/filter"
@@ -31,11 +31,11 @@ SESSION_ID_RE = re.compile(r"\b[a-f0-9]{8,}(?:-[a-f0-9]{4,}){1,}\b", re.IGNORECA
 BOUNDED_READ_COMMANDS = ("sed", "cat", "rg", "head", "tail", "ls", "find", "stat")
 VERIFICATION_COMMANDS = ("pytest", "unittest", "tox", "nox", "ruff", "mypy")
 TRUSTED_PATH_PREFIXES = (
-    "/home/jack/.openclaw/workspace/",
-    "/home/jack/.openclaw/",
-    "/home/jack/.codex/skills/",
-    "/home/jack/.codex/plugins/cache/",
-    "/home/jack/privacy-filter/",
+    str(Path.home() / ".openclaw" / "workspace") + "/",
+    str(Path.home() / ".openclaw") + "/",
+    str(Path.home() / ".codex" / "skills") + "/",
+    str(Path.home() / ".codex" / "plugins" / "cache") + "/",
+    str(PRIVACY_FILTER_DIR) + "/",
 )
 HIGH_RISK_ENTITY_GROUPS = {"secret", "account_number"}
 OPENCLAW_COMMANDS = (

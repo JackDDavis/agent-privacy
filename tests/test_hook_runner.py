@@ -1,10 +1,11 @@
 """Tests for hook_runner.py — the Claude Code hook entry point."""
 import json
 import sys
+from pathlib import Path
 import unittest
 from unittest.mock import MagicMock, patch
 
-sys.path.insert(0, "/home/jack/privacy-filter")
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from hook_models import (
     HookAction,

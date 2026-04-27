@@ -35,7 +35,7 @@ _PREFIX_RE = re.compile(r"^\[(allow|redact|handoff)\]\s*", re.IGNORECASE)
 DEGRADED_PROMPT_MSG = (
     "[PRIVACY FILTER DEGRADED] The privacy filter service is unreachable.\n"
     "Restart it with:\n"
-    "  cd /home/jack/privacy-filter && .venv/bin/uvicorn main:app --host 127.0.0.1 --port 8005"
+    "  cd <privacy-filter-dir> && .venv/bin/uvicorn main:app --host 127.0.0.1 --port 8005"
 )
 
 DEGRADED_BASH_MSG = DEGRADED_PROMPT_MSG
