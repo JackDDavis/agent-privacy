@@ -156,10 +156,10 @@ class TestHandlePrompt(unittest.TestCase):
         result = handle_prompt({"prompt": ""})
         self.assertEqual(result, {})
 
-    def test_allow_prefix_skips_everything(self, _cfg, _audit):
+    def test_allow_prefix_returns_original_prompt_without_prefix(self, _cfg, _audit):
         result = handle_prompt({"prompt": "[allow] my secret is abc123"})
-        self.assertEqual(result, {})
-        # [allow] should still audit the decision
+        self.assertIn("hookSpecificOutput", result)
+        self.assertEqual(result["hookSpecificOutput"]["additionalContext"], "my secret is abc123")
         _audit.assert_called_once()
         call_args = _audit.call_args
         self.assertEqual(call_args[0][0], "prompt")
@@ -184,6 +184,12 @@ class TestHandlePrompt(unittest.TestCase):
         result = handle_prompt({"prompt": "The secret is abc123"})
         self.assertFalse(result.get("continue", True))
         self.assertEqual(result["stopReason"], CHOICE_BLOCK_MSG)
+
+    @patch("hook_runner._store_pending_prompt")
+    @patch("hook_runner.scan_text", return_value=_high_risk_scan())
+    def test_high_risk_no_prefix_stores_pending_prompt(self, _scan, _store, _cfg, _audit):
+        handle_prompt({"prompt": "The secret is abc123"})
+        _store.assert_called_once_with("The secret is abc123")
 
     @patch("hook_runner.scan_text", return_value=_low_risk_scan())
     def test_redact_prefix_low_risk_force_redact(self, _scan, _cfg, _audit):
@@ -226,6 +232,19 @@ class TestHandlePrompt(unittest.TestCase):
         result = handle_prompt({"prompt": "[handoff] Email john@example.com"})
         self.assertFalse(result.get("continue", True))
         self.assertEqual(result["stopReason"], HANDOFF_FAILED_MSG)
+
+    @patch("hook_runner._load_pending_prompt", return_value="account number: 634922034")
+    def test_bare_allow_reuses_pending_prompt(self, _pending, _cfg, _audit):
+        result = handle_prompt({"prompt": "allow"})
+        self.assertIn("hookSpecificOutput", result)
+        self.assertEqual(result["hookSpecificOutput"]["additionalContext"], "account number: 634922034")
+
+    @patch("hook_runner._load_pending_prompt", return_value="Email john@example.com")
+    @patch("hook_runner.scan_text", return_value=_low_risk_scan())
+    def test_bare_redact_reuses_pending_prompt(self, _scan, _pending, _cfg, _audit):
+        result = handle_prompt({"prompt": "redact"})
+        self.assertIn("hookSpecificOutput", result)
+        self.assertIn("[PRIVATE_EMAIL]", result["hookSpecificOutput"]["additionalContext"])
 
     @patch("hook_runner.scan_text", side_effect=Exception("unreachable"))
     def test_degraded_blocks(self, _scan, _cfg, _audit):

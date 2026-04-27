@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import re
 import sys
+import time
+from pathlib import Path
 from typing import Any
 
 from hook_models import HookAction, HandoffRequest, MinimalSafeResult, PolicyDecisionResponse, RiskLevel
@@ -56,6 +58,8 @@ HANDOFF_FAILED_MSG = (
     "[HANDOFF FAILED] The local agent could not process this content. "
     "The original content has been blocked for safety."
 )
+PENDING_PROMPT_PATH = Path("/tmp/privacy-pending-prompt.json")
+PENDING_PROMPT_TTL_SECONDS = 300
 
 PRE_BASH_DEGRADED_MSG = (
     "[PRE-BASH DEGRADED] The privacy filter is unavailable. "
@@ -73,6 +77,35 @@ def _detect_prefix(prompt: str) -> tuple[str | None, str]:
     if match:
         return match.group(1).lower(), prompt[match.end():]
     return None, prompt
+
+
+def _store_pending_prompt(prompt: str) -> None:
+    payload = {"prompt": prompt, "timestamp": time.time()}
+    PENDING_PROMPT_PATH.write_text(json.dumps(payload), encoding="utf-8")
+
+
+def _clear_pending_prompt() -> None:
+    try:
+        PENDING_PROMPT_PATH.unlink()
+    except FileNotFoundError:
+        pass
+
+
+def _load_pending_prompt() -> str | None:
+    try:
+        payload = json.loads(PENDING_PROMPT_PATH.read_text(encoding="utf-8"))
+    except (FileNotFoundError, json.JSONDecodeError):
+        return None
+
+    timestamp = payload.get("timestamp")
+    prompt = payload.get("prompt")
+    if not isinstance(timestamp, (int, float)) or not isinstance(prompt, str):
+        _clear_pending_prompt()
+        return None
+    if time.time() - timestamp > PENDING_PROMPT_TTL_SECONDS:
+        _clear_pending_prompt()
+        return None
+    return prompt
 
 
 def _format_handoff_result(result: MinimalSafeResult) -> str:
@@ -100,6 +133,7 @@ def _execute_handoff(stripped: str, decision, agent_config) -> dict:
         result = shape_return_payload(raw)
         decision.handoff_result = result
         audit_decision("prompt", decision)
+        _clear_pending_prompt()
         return {
             "hookSpecificOutput": {
                 "hookEventName": "UserPromptSubmit",
@@ -119,62 +153,66 @@ def handle_prompt(payload: dict) -> dict:
 
     prefix, stripped = _detect_prefix(prompt)
 
-    # Bare prefix with no content -> re-show instructions
     if prefix and not stripped.strip():
-        msg = "[PII GUARD] Please include your prompt after the prefix.\n\nExample: [" + prefix + "] account number: 634922034"
-        return {"continue": False, "stopReason": msg}
+        pending_prompt = _load_pending_prompt()
+        if pending_prompt:
+            stripped = pending_prompt
+        else:
+            msg = "[PII GUARD] Please include your prompt after the prefix.\n\nExample: [" + prefix + "] account number: 634922034"
+            return {"continue": False, "stopReason": msg}
+    elif prefix is None:
+        _clear_pending_prompt()
 
-    # [allow] prefix -> pass through (user explicitly chose allow)
     if prefix == "allow":
         audit_decision("prompt", PolicyDecisionResponse(
             action=HookAction.ALLOW,
             matched_policy="prompt_explicit_allow",
             reason="User explicitly allowed prompt with [allow] prefix.",
         ))
-        return {}
+        _clear_pending_prompt()
+        return {
+            "hookSpecificOutput": {
+                "hookEventName": "UserPromptSubmit",
+                "additionalContext": stripped,
+            }
+        }
 
-    # Skip scan for resume-type prompts
     if should_skip_prompt_scan(stripped):
         return {}
 
-    # Scan — if service is down, fail gracefully
     try:
         scan = scan_text(stripped)
     except Exception:
         audit_decision("prompt_degraded", classify_prompt_filter_failure(stripped))
         return {"continue": False, "stopReason": DEGRADED_PROMPT_MSG}
 
-    # Classify
     decision = classify_prompt_policy(stripped, scan)
     agent_config = load_local_agent_config()
 
-    # Handle [handoff] prefix -- always handoff regardless of decision
     if prefix == "handoff":
         return _execute_handoff(stripped, decision, agent_config)
 
     if decision.action == HookAction.ALLOW:
         audit_decision("prompt", decision)
+        _clear_pending_prompt()
         return {}
 
-    # Handle [redact] prefix
     if prefix == "redact":
         if decision.action == HookAction.HANDOFF:
-            # FR-017: [redact] on high-risk upgrades to handoff
             decision.matched_policy = "prompt_redact_upgraded_to_handoff"
             return _execute_handoff(stripped, decision, agent_config)
-        else:
-            # Force redact
-            audit_decision("prompt", decision)
-            return {
-                "hookSpecificOutput": {
-                    "hookEventName": "UserPromptSubmit",
-                    "additionalContext": decision.redacted_output or scan.redacted,
-                }
+        audit_decision("prompt", decision)
+        _clear_pending_prompt()
+        return {
+            "hookSpecificOutput": {
+                "hookEventName": "UserPromptSubmit",
+                "additionalContext": decision.redacted_output or scan.redacted,
             }
+        }
 
-    # No prefix -- route based on decision
     if decision.action == HookAction.REDACT:
         audit_decision("prompt", decision)
+        _clear_pending_prompt()
         return {
             "hookSpecificOutput": {
                 "hookEventName": "UserPromptSubmit",
@@ -183,8 +221,8 @@ def handle_prompt(payload: dict) -> dict:
         }
 
     if decision.action == HookAction.HANDOFF:
-        # High-risk -- show choice block (no auto-handoff without prefix)
         audit_decision("prompt", decision)
+        _store_pending_prompt(stripped)
         return {"continue": False, "stopReason": CHOICE_BLOCK_MSG}
 
     if decision.action == HookAction.BLOCK:

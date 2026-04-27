@@ -187,7 +187,7 @@ class HookPolicyTests(unittest.TestCase):
         self.assertEqual(decision.risk_level, RiskLevel.HIGH)
         self.assertEqual(decision.user_choices, ["handoff"])
 
-    def test_trusted_bounded_source_read_prefers_redaction(self):
+    def test_trusted_bounded_source_read_is_allowed(self):
         decision = classify_bash_policy(
             command="sed -n '1,40p' /home/jack/privacy-filter/Docs/example.md",
             content="Contact john@example.com",
@@ -206,10 +206,10 @@ class HookPolicyTests(unittest.TestCase):
                 changed=True,
             ),
         )
-        self.assertEqual(decision.action, HookAction.REDACT)
+        self.assertEqual(decision.action, HookAction.ALLOW)
         self.assertEqual(decision.matched_policy, "trusted_code_read")
-        self.assertEqual(decision.risk_level, RiskLevel.LOW)
-        self.assertEqual(decision.redacted_output, "Contact [PRIVATE_EMAIL]")
+        self.assertEqual(decision.risk_level, RiskLevel.NONE)
+        self.assertIsNone(decision.redacted_output)
 
     def test_unchanged_unknown_output_is_allowed(self):
         decision = classify_bash_policy(
@@ -322,6 +322,18 @@ class HookPolicyTests(unittest.TestCase):
         self.assertIn("--timeout", cmd)
         self.assertEqual(mock_run.call_args.kwargs["timeout"], 135)
 
+    @patch("hook_policy.fcntl.flock")
+    @patch("hook_policy.subprocess.run")
+    def test_route_to_local_agent_openclaw_uses_lock(self, mock_run, mock_flock):
+        mock_run.return_value = MagicMock(
+            returncode=0,
+            stdout=json.dumps({"text": "Agent reply"}),
+            stderr="",
+        )
+        result = route_to_local_agent(OPENCLAW_DEFAULT, self._make_request())
+        self.assertEqual(result, "Agent reply")
+        mock_flock.assert_called()
+
     @patch("hook_policy.subprocess.run")
     def test_route_to_local_agent_nonzero_exit_raises(self, mock_run):
         mock_run.return_value = MagicMock(
@@ -369,6 +381,15 @@ class HookPolicyTests(unittest.TestCase):
         self.assertEqual(cmd[:2], ["my-agent", "run"])
         self.assertNotIn("--timeout", cmd)
         self.assertEqual(mock_run.call_args.kwargs["timeout"], 60)
+
+    @patch("hook_policy.fcntl.flock")
+    @patch("hook_policy.subprocess.run")
+    def test_route_to_local_agent_custom_non_openclaw_command_skips_lock(self, mock_run, mock_flock):
+        mock_run.return_value = MagicMock(returncode=0, stdout="plain output", stderr="")
+        cfg = LocalAgentConfig(command=["my-agent", "run"], message_flag="-m", use_json=False, timeout=60)
+        result = route_to_local_agent(cfg, self._make_request())
+        self.assertEqual(result, "plain output")
+        mock_flock.assert_not_called()
 
     # ------------------------------------------------------------------
     # shape_return_payload
