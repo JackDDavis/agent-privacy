@@ -103,7 +103,7 @@ def _execute_handoff(stripped: str, decision, agent_config) -> dict:
         return {
             "hookSpecificOutput": {
                 "hookEventName": "UserPromptSubmit",
-                "userPromptSubmitResult": _format_handoff_result(result),
+                "additionalContext": _format_handoff_result(result),
             }
         }
     except RuntimeError:
@@ -163,7 +163,7 @@ def handle_prompt(payload: dict) -> dict:
             return {
                 "hookSpecificOutput": {
                     "hookEventName": "UserPromptSubmit",
-                    "userPromptSubmitResult": decision.redacted_output or scan.redacted,
+                    "additionalContext": decision.redacted_output or scan.redacted,
                 }
             }
 
@@ -173,7 +173,7 @@ def handle_prompt(payload: dict) -> dict:
         return {
             "hookSpecificOutput": {
                 "hookEventName": "UserPromptSubmit",
-                "userPromptSubmitResult": decision.redacted_output or scan.redacted,
+                "additionalContext": decision.redacted_output or scan.redacted,
             }
         }
 

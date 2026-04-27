@@ -175,7 +175,7 @@ class TestHandlePrompt(unittest.TestCase):
     def test_low_risk_auto_redact(self, _scan, _cfg, _audit):
         result = handle_prompt({"prompt": "Email john@example.com"})
         self.assertIn("hookSpecificOutput", result)
-        submit = result["hookSpecificOutput"]["userPromptSubmitResult"]
+        submit = result["hookSpecificOutput"]["additionalContext"]
         self.assertIn("[PRIVATE_EMAIL]", submit)
         self.assertNotIn("john@example.com", submit)
 
@@ -189,7 +189,7 @@ class TestHandlePrompt(unittest.TestCase):
     def test_redact_prefix_low_risk_force_redact(self, _scan, _cfg, _audit):
         result = handle_prompt({"prompt": "[redact] Email john@example.com"})
         self.assertIn("hookSpecificOutput", result)
-        submit = result["hookSpecificOutput"]["userPromptSubmitResult"]
+        submit = result["hookSpecificOutput"]["additionalContext"]
         self.assertIn("[PRIVATE_EMAIL]", submit)
 
     @patch("hook_runner.route_to_local_agent", return_value="Summary: Agent handled it.")
@@ -198,7 +198,7 @@ class TestHandlePrompt(unittest.TestCase):
         """FR-017: [redact] on high-risk content upgrades to handoff."""
         result = handle_prompt({"prompt": "[redact] The secret is abc123"})
         self.assertIn("hookSpecificOutput", result)
-        submit = result["hookSpecificOutput"]["userPromptSubmitResult"]
+        submit = result["hookSpecificOutput"]["additionalContext"]
         self.assertIn("[LOCAL AGENT RESULT]", submit)
         _route.assert_called_once()
 
@@ -207,7 +207,7 @@ class TestHandlePrompt(unittest.TestCase):
     def test_handoff_prefix_executes_handoff(self, _scan, _route, _cfg, _audit):
         result = handle_prompt({"prompt": "[handoff] Email john@example.com"})
         self.assertIn("hookSpecificOutput", result)
-        submit = result["hookSpecificOutput"]["userPromptSubmitResult"]
+        submit = result["hookSpecificOutput"]["additionalContext"]
         self.assertIn("[LOCAL AGENT RESULT]", submit)
         _route.assert_called_once()
 
