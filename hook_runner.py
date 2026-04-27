@@ -9,7 +9,6 @@ from typing import Any
 
 from hook_models import HookAction, HandoffRequest, MinimalSafeResult, PolicyDecisionResponse, RiskLevel
 from hook_policy import (
-    ensure_server,
     scan_text,
     should_skip_prompt_scan,
     classify_prompt_policy,
@@ -37,6 +36,10 @@ DEGRADED_PROMPT_MSG = (
     "Restart it with:\n"
     "  cd <privacy-filter-dir> && .venv/bin/uvicorn main:app --host 127.0.0.1 --port 8005"
 )
+
+# Fail-open: when service is unreachable, allow through with a warning
+# instead of blocking the agent entirely (spec FR-016 degraded mode)
+DEGRADED_WARN_MSG = "PRIVACY FILTER DEGRADED: service unreachable — output not scanned for PII."
 
 DEGRADED_BASH_MSG = DEGRADED_PROMPT_MSG
 
@@ -125,22 +128,15 @@ def handle_prompt(payload: dict) -> dict:
         ))
         return {}
 
-    # Ensure filter service
-    if not ensure_server():
-        decision = classify_prompt_filter_failure(stripped)
-        audit_decision("prompt", decision)
-        return {"continue": False, "stopReason": DEGRADED_PROMPT_MSG}
-
     # Skip scan for resume-type prompts
     if should_skip_prompt_scan(stripped):
         return {}
 
-    # Scan
+    # Scan — if service is down, fail gracefully
     try:
         scan = scan_text(stripped)
     except Exception:
-        decision = classify_prompt_filter_failure(stripped)
-        audit_decision("prompt", decision)
+        audit_decision("prompt_degraded", classify_prompt_filter_failure(stripped))
         return {"continue": False, "stopReason": DEGRADED_PROMPT_MSG}
 
     # Classify
@@ -229,21 +225,11 @@ def handle_tool_output(payload: dict) -> dict:
     if not content:
         return {}
 
-    if not ensure_server():
-        decision = classify_bash_filter_failure(tool_name)
-        audit_decision("tool_output", decision, command=tool_name)
-        if decision.action == HookAction.BLOCK:
-            return {"continue": False, "stopReason": DEGRADED_BASH_MSG}
-        return {}
-
     try:
         scan = scan_text(content)
     except Exception:
-        decision = classify_bash_filter_failure(tool_name)
-        audit_decision("tool_output", decision, command=tool_name)
-        if decision.action == HookAction.BLOCK:
-            return {"continue": False, "stopReason": DEGRADED_BASH_MSG}
-        return {}
+        audit_decision("tool_output_degraded", classify_bash_filter_failure(tool_name), command=tool_name)
+        return {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": DEGRADED_WARN_MSG}}
 
     decision = classify_bash_policy(tool_name, content, scan)
     audit_decision("tool_output", decision, command=tool_name)
@@ -350,14 +336,7 @@ def handle_pre_bash(payload: dict) -> dict:
     if is_openclaw_control_command(command):
         return {}
 
-    # Check filter service
-    if not ensure_server():
-        # Degraded mode: structural-only fallback (FR-016)
-        if _structural_risky_match(command):
-            return {"continue": False, "stopReason": PRE_BASH_DEGRADED_MSG}
-        return {}
-
-    # Scan command string
+    # Scan command string — if service is down, fall back to structural check
     try:
         scan = scan_text(command)
     except Exception:
