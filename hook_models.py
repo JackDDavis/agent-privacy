@@ -46,8 +46,8 @@ class FilterScanBase(BaseModel):
     redacted: str
     spans: list[Any]
     changed: bool | None = None
-    safe_path_ranges: list[Any]
-    url_replacements: list[Any]
+    safe_path_ranges: list[Any] = []
+    url_replacements: list[Any] = []
 
     @model_validator(mode="after")
     def default_changed(self) -> "FilterScanBase":
