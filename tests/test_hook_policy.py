@@ -1,0 +1,394 @@
+import json
+import subprocess
+import unittest
+from unittest.mock import MagicMock, patch, mock_open
+
+from hook_models import (
+    HandoffRequest,
+    HookAction,
+    LocalAgentConfig,
+    MinimalSafeResult,
+    RiskLevel,
+    SpanLike,
+)
+import hook_policy
+from hook_policy import (
+    OPENCLAW_DEFAULT,
+    FilterScanResult,
+    classify_bash_filter_failure,
+    classify_bash_policy,
+    classify_prompt_filter_failure,
+    classify_prompt_policy,
+    load_local_agent_config,
+    route_to_local_agent,
+    shape_return_payload,
+)
+
+
+class HookPolicyTests(unittest.TestCase):
+    def make_scan(
+        self,
+        *,
+        original="sample output",
+        redacted="sample output",
+        spans=None,
+        changed=False,
+    ):
+        return FilterScanResult(
+            original=original,
+            redacted=redacted,
+            spans=spans or [],
+            changed=changed,
+            safe_path_ranges=[],
+            url_replacements=[],
+        )
+
+    # ------------------------------------------------------------------
+    # classify_prompt_policy
+    # ------------------------------------------------------------------
+
+    def test_prompt_clean_is_allowed(self):
+        decision = classify_prompt_policy(
+            "Summarize the implementation plan.",
+            self.make_scan(),
+        )
+        self.assertEqual(decision.action, HookAction.ALLOW)
+        self.assertEqual(decision.risk_level, RiskLevel.NONE)
+        self.assertEqual(decision.matched_policy, "prompt_clean")
+
+    def test_prompt_low_risk_email_is_redacted(self):
+        decision = classify_prompt_policy(
+            "Email john@example.com the report.",
+            self.make_scan(
+                original="Email john@example.com the report.",
+                redacted="Email [PRIVATE_EMAIL] the report.",
+                spans=[
+                    SpanLike(
+                        entity_group="private_email",
+                        score=1.0,
+                        word="john@example.com",
+                        start=6,
+                        end=22,
+                    )
+                ],
+                changed=True,
+            ),
+        )
+        self.assertEqual(decision.action, HookAction.REDACT)
+        self.assertEqual(decision.risk_level, RiskLevel.LOW)
+        self.assertEqual(decision.user_choices, ["allow", "redact", "handoff"])
+        self.assertEqual(decision.redacted_output, "Email [PRIVATE_EMAIL] the report.")
+
+    def test_prompt_high_risk_secret_is_handoff(self):
+        decision = classify_prompt_policy(
+            "The secret is abc123.",
+            self.make_scan(
+                original="The secret is abc123.",
+                redacted="The [SECRET].",
+                spans=[
+                    SpanLike(
+                        entity_group="secret",
+                        score=1.0,
+                        word="abc123",
+                        start=14,
+                        end=20,
+                    )
+                ],
+                changed=True,
+            ),
+        )
+        self.assertEqual(decision.action, HookAction.HANDOFF)
+        self.assertEqual(decision.risk_level, RiskLevel.HIGH)
+        self.assertEqual(decision.user_choices, ["handoff"])
+        self.assertIsNone(decision.redacted_output)
+
+    # ------------------------------------------------------------------
+    # classify_prompt_filter_failure
+    # ------------------------------------------------------------------
+
+    def test_prompt_filter_failure_blocks(self):
+        decision = classify_prompt_filter_failure("anything")
+        self.assertEqual(decision.action, HookAction.BLOCK)
+        self.assertTrue(decision.degraded)
+        self.assertEqual(decision.risk_level, RiskLevel.HIGH)
+        self.assertEqual(decision.matched_policy, "prompt_filter_unavailable")
+
+    # ------------------------------------------------------------------
+    # classify_bash_policy
+    # ------------------------------------------------------------------
+
+    def test_verification_output_prefers_redaction(self):
+        decision = classify_bash_policy(
+            command="python -m unittest discover -s tests -v",
+            content="Contact john@example.com",
+            scan=self.make_scan(
+                original="Contact john@example.com",
+                redacted="Contact [PRIVATE_EMAIL]",
+                spans=[
+                    SpanLike(
+                        entity_group="private_email",
+                        score=1.0,
+                        word="john@example.com",
+                        start=8,
+                        end=24,
+                    )
+                ],
+                changed=True,
+            ),
+        )
+        self.assertEqual(decision.action, HookAction.REDACT)
+        self.assertEqual(decision.matched_policy, "verification_output")
+        self.assertEqual(decision.risk_level, RiskLevel.LOW)
+        self.assertEqual(decision.redacted_output, "Contact [PRIVATE_EMAIL]")
+
+    def test_secret_search_output_is_handed_off(self):
+        decision = classify_bash_policy(
+            command="rg -n secret /home/jack/project",
+            content="SECRET_KEY=abc123",
+            scan=self.make_scan(
+                original="SECRET_KEY=abc123",
+                redacted="[SECRET]",
+                spans=[
+                    SpanLike(
+                        entity_group="secret",
+                        score=1.0,
+                        word="abc123",
+                        start=11,
+                        end=17,
+                    )
+                ],
+                changed=True,
+            ),
+        )
+        self.assertEqual(decision.action, HookAction.HANDOFF)
+        self.assertEqual(decision.matched_policy, "secret_search")
+        self.assertEqual(decision.risk_level, RiskLevel.HIGH)
+        self.assertEqual(decision.user_choices, ["handoff"])
+
+    def test_trusted_bounded_source_read_prefers_redaction(self):
+        decision = classify_bash_policy(
+            command="sed -n '1,40p' /home/jack/privacy-filter/Docs/example.md",
+            content="Contact john@example.com",
+            scan=self.make_scan(
+                original="Contact john@example.com",
+                redacted="Contact [PRIVATE_EMAIL]",
+                spans=[
+                    SpanLike(
+                        entity_group="private_email",
+                        score=1.0,
+                        word="john@example.com",
+                        start=8,
+                        end=24,
+                    )
+                ],
+                changed=True,
+            ),
+        )
+        self.assertEqual(decision.action, HookAction.REDACT)
+        self.assertEqual(decision.matched_policy, "trusted_code_read")
+        self.assertEqual(decision.risk_level, RiskLevel.LOW)
+        self.assertEqual(decision.redacted_output, "Contact [PRIVATE_EMAIL]")
+
+    def test_unchanged_unknown_output_is_allowed(self):
+        decision = classify_bash_policy(
+            command="git status --short",
+            content=" M main.py",
+            scan=self.make_scan(),
+        )
+        self.assertEqual(decision.action, HookAction.ALLOW)
+        self.assertEqual(decision.matched_policy, "no_sensitive_change")
+        self.assertEqual(decision.risk_level, RiskLevel.NONE)
+
+    def test_high_risk_entity_in_bash_is_handoff(self):
+        decision = classify_bash_policy(
+            command="echo test",
+            content="account_number=12345",
+            scan=self.make_scan(
+                original="account_number=12345",
+                redacted="[ACCOUNT_NUMBER]",
+                spans=[
+                    SpanLike(
+                        entity_group="account_number",
+                        score=1.0,
+                        word="12345",
+                        start=15,
+                        end=20,
+                    )
+                ],
+                changed=True,
+            ),
+        )
+        self.assertEqual(decision.action, HookAction.HANDOFF)
+        self.assertEqual(decision.matched_policy, "high_risk_entities")
+        self.assertEqual(decision.risk_level, RiskLevel.HIGH)
+
+    # ------------------------------------------------------------------
+    # classify_bash_filter_failure
+    # ------------------------------------------------------------------
+
+    def test_bash_filter_failure_default_blocks(self):
+        decision = classify_bash_filter_failure("echo hello")
+        self.assertEqual(decision.action, HookAction.BLOCK)
+        self.assertTrue(decision.degraded)
+        self.assertEqual(decision.risk_level, RiskLevel.HIGH)
+        self.assertEqual(decision.matched_policy, "bash_filter_unavailable")
+
+    def test_bash_filter_failure_openclaw_allows(self):
+        decision = classify_bash_filter_failure("openclaw doctor")
+        self.assertEqual(decision.action, HookAction.ALLOW)
+        self.assertFalse(decision.degraded)
+
+    def test_bash_filter_failure_verification_allows(self):
+        decision = classify_bash_filter_failure("python -m pytest tests/")
+        self.assertEqual(decision.action, HookAction.ALLOW)
+        self.assertFalse(decision.degraded)
+
+    def test_bash_filter_failure_trusted_bounded_read_allows(self):
+        decision = classify_bash_filter_failure(
+            "cat /home/jack/privacy-filter/README.md"
+        )
+        self.assertEqual(decision.action, HookAction.ALLOW)
+        self.assertFalse(decision.degraded)
+
+    # ------------------------------------------------------------------
+    # route_to_local_agent
+    # ------------------------------------------------------------------
+
+    def _make_request(self):
+        return HandoffRequest(
+            source="bash",
+            command="echo test",
+            content="sensitive data",
+            reason="test reason",
+        )
+
+    @patch("hook_policy.subprocess.run")
+    def test_route_to_local_agent_success(self, mock_run):
+        mock_run.return_value = MagicMock(
+            returncode=0,
+            stdout=json.dumps({"text": "Agent reply"}),
+            stderr="",
+        )
+        result = route_to_local_agent(OPENCLAW_DEFAULT, self._make_request())
+        self.assertEqual(result, "Agent reply")
+
+    @patch("hook_policy.subprocess.run")
+    def test_route_to_local_agent_nonzero_exit_raises(self, mock_run):
+        mock_run.return_value = MagicMock(
+            returncode=1, stdout="", stderr="command not found"
+        )
+        with self.assertRaises(RuntimeError):
+            route_to_local_agent(OPENCLAW_DEFAULT, self._make_request())
+        # No retry — called only once
+        self.assertEqual(mock_run.call_count, 1)
+
+    @patch("hook_policy.subprocess.run")
+    def test_route_to_local_agent_empty_then_success(self, mock_run):
+        mock_run.side_effect = [
+            MagicMock(returncode=0, stdout="", stderr=""),
+            MagicMock(
+                returncode=0,
+                stdout=json.dumps({"text": "Retry OK"}),
+                stderr="",
+            ),
+        ]
+        result = route_to_local_agent(OPENCLAW_DEFAULT, self._make_request())
+        self.assertEqual(result, "Retry OK")
+        self.assertEqual(mock_run.call_count, 2)
+
+    @patch("hook_policy.subprocess.run")
+    def test_route_to_local_agent_empty_twice_raises(self, mock_run):
+        mock_run.return_value = MagicMock(returncode=0, stdout="", stderr="")
+        with self.assertRaises(RuntimeError):
+            route_to_local_agent(OPENCLAW_DEFAULT, self._make_request())
+        self.assertEqual(mock_run.call_count, 2)
+
+    @patch("hook_policy.subprocess.run")
+    def test_route_to_local_agent_timeout_raises(self, mock_run):
+        mock_run.side_effect = subprocess.TimeoutExpired(cmd="test", timeout=45)
+        with self.assertRaises(RuntimeError):
+            route_to_local_agent(OPENCLAW_DEFAULT, self._make_request())
+
+    # ------------------------------------------------------------------
+    # shape_return_payload
+    # ------------------------------------------------------------------
+
+    def test_shape_structured_response(self):
+        text = "Summary: The code is clean.\nActionable: No changes needed.\nWithheld: Internal metrics omitted."
+        result = shape_return_payload(text)
+        self.assertEqual(result.summary, "The code is clean.")
+        self.assertEqual(result.actionable, "No changes needed.")
+        self.assertEqual(result.withheld, "Internal metrics omitted.")
+
+    def test_shape_plain_text(self):
+        text = "Just a plain answer with no labels."
+        result = shape_return_payload(text)
+        self.assertEqual(result.summary, text)
+        self.assertIsNone(result.actionable)
+        self.assertIsNone(result.withheld)
+
+    def test_shape_empty_string(self):
+        result = shape_return_payload("")
+        self.assertEqual(result.summary, "No response from local agent.")
+        self.assertIsNone(result.actionable)
+        self.assertIsNone(result.withheld)
+
+    # ------------------------------------------------------------------
+    # load_local_agent_config
+    # ------------------------------------------------------------------
+
+    @patch("hook_policy.AGENT_CONFIG_PATH")
+    def test_load_config_file_absent(self, mock_path):
+        mock_path.read_text.side_effect = FileNotFoundError
+        config = load_local_agent_config()
+        self.assertEqual(config.timeout, 45)
+        self.assertEqual(config.command, OPENCLAW_DEFAULT.command)
+
+    @patch("hook_policy.AGENT_CONFIG_PATH")
+    def test_load_config_valid_json(self, mock_path):
+        mock_path.read_text.return_value = json.dumps(
+            {
+                "command": ["my-agent", "run"],
+                "message_flag": "-m",
+                "use_json": False,
+                "timeout": 60,
+            }
+        )
+        config = load_local_agent_config()
+        self.assertEqual(config.command, ["my-agent", "run"])
+        self.assertEqual(config.timeout, 60)
+        self.assertFalse(config.use_json)
+
+    @patch("hook_policy.AGENT_CONFIG_PATH")
+    def test_load_config_malformed_json(self, mock_path):
+        mock_path.read_text.return_value = "not valid json {{"
+        config = load_local_agent_config()
+        self.assertEqual(config.timeout, 45)
+
+    # ------------------------------------------------------------------
+    # Preserved tests
+    # ------------------------------------------------------------------
+
+    def test_extract_openclaw_text_reads_payload_text(self):
+        payload = {
+            "payloads": [
+                {"text": "READY", "mediaUrl": None},
+            ],
+            "meta": {"durationMs": 12},
+        }
+        self.assertEqual(hook_policy._extract_openclaw_text(payload), "READY")
+
+    def test_format_prompt_handoff_message_does_not_echo_result(self):
+        with patch(
+            "hook_policy.route_to_openclaw",
+            return_value="Sensitive summary that should not be echoed",
+        ):
+            result = hook_policy.format_prompt_handoff_message()
+        self.assertEqual(
+            result,
+            "[PII GUARD] Prompt was automatically handed to the local OpenClaw agent.",
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
