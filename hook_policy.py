@@ -86,9 +86,35 @@ def audit_decision(
         )
 
 
+_HEALTH_CACHE_TTL: float = 30.0  # seconds to trust a previous health check
+_HEALTH_STAMP_PATH = PRIVACY_FILTER_DIR / ".health_ok"
+
+
+def _health_cache_valid() -> bool:
+    """Return True if the health stamp file exists and is recent."""
+    try:
+        if _HEALTH_STAMP_PATH.exists():
+            age = time.time() - _HEALTH_STAMP_PATH.stat().st_mtime
+            return age < _HEALTH_CACHE_TTL
+    except OSError:
+        pass
+    return False
+
+
+def _touch_health_stamp() -> None:
+    try:
+        _HEALTH_STAMP_PATH.touch()
+    except OSError:
+        pass
+
+
 def ensure_server() -> bool:
+    # If we confirmed health recently (across processes), skip the network call
+    if _health_cache_valid():
+        return True
     try:
         requests.get(HEALTH_URL, timeout=5).raise_for_status()
+        _touch_health_stamp()
         return True
     except Exception:
         pass
@@ -97,6 +123,7 @@ def ensure_server() -> bool:
         fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
         try:
             requests.get(HEALTH_URL, timeout=5).raise_for_status()
+            _touch_health_stamp()
             return True
         except Exception:
             pass
@@ -114,6 +141,7 @@ def ensure_server() -> bool:
             time.sleep(1)
             try:
                 requests.get(HEALTH_URL, timeout=5).raise_for_status()
+                _touch_health_stamp()
                 return True
             except Exception:
                 continue
