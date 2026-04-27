@@ -45,11 +45,11 @@ DEGRADED_BASH_MSG = DEGRADED_PROMPT_MSG
 
 CHOICE_BLOCK_MSG = (
     "[PII GUARD] Sensitive content detected.\n\n"
-    "Options:\n"
-    "  [allow]   -- send your original prompt unchanged\n"
-    "  [redact]  -- send with PII replaced (recommended)\n"
-    "  [handoff] -- route to local private agent\n\n"
-    "Re-submit your prompt with one of these prefixes."
+    "Options — re-type your prompt with a prefix:\n"
+    "  [allow] <your prompt>   -- send unchanged\n"
+    "  [redact] <your prompt>  -- send with PII replaced\n"
+    "  [handoff] <your prompt> -- route to local private agent\n\n"
+    "Example: [redact] account number: 634922034"
 )
 
 HANDOFF_FAILED_MSG = (
@@ -118,6 +118,10 @@ def handle_prompt(payload: dict) -> dict:
         return {}
 
     prefix, stripped = _detect_prefix(prompt)
+
+    # Bare prefix with no content (e.g. user just typed "handoff") -> pass through
+    if prefix and not stripped.strip():
+        return {}
 
     # [allow] prefix -> pass through (user explicitly chose allow)
     if prefix == "allow":
