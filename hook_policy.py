@@ -46,6 +46,7 @@ TRUSTED_PATH_PREFIXES = (
     str(PRIVACY_FILTER_DIR) + "/",
 )
 HIGH_RISK_ENTITY_GROUPS = {"secret", "account_number"}
+NON_SENSITIVE_ENTITY_GROUPS = {"private_date"}
 OPENCLAW_COMMANDS = (
     ("openclaw", "agent"),
     ("openclaw", "doctor"),
@@ -190,14 +191,23 @@ def _is_trusted_command_path(command: str) -> bool:
     return any(prefix in command for prefix in TRUSTED_PATH_PREFIXES)
 
 
-def _has_high_risk_entity(scan: FilterScanResult) -> bool:
+def _iter_entity_groups(scan: FilterScanResult):
     for span in scan.spans:
         entity_group = getattr(span, "entity_group", None)
         if entity_group is None and isinstance(span, dict):
             entity_group = span.get("entity_group")
-        if entity_group in HIGH_RISK_ENTITY_GROUPS:
-            return True
-    return False
+        yield entity_group
+
+
+def _has_high_risk_entity(scan: FilterScanResult) -> bool:
+    return any(entity_group in HIGH_RISK_ENTITY_GROUPS for entity_group in _iter_entity_groups(scan))
+
+
+def _has_actionable_entity(scan: FilterScanResult) -> bool:
+    return any(
+        entity_group and entity_group not in NON_SENSITIVE_ENTITY_GROUPS
+        for entity_group in _iter_entity_groups(scan)
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -206,7 +216,7 @@ def _has_high_risk_entity(scan: FilterScanResult) -> bool:
 
 
 def classify_prompt_policy(prompt: str, scan: FilterScanResult) -> PolicyDecision:
-    if not scan.changed:
+    if not scan.changed or not _has_actionable_entity(scan):
         return PolicyDecision(
             action=HookAction.ALLOW,
             matched_policy="prompt_clean",
@@ -266,7 +276,7 @@ def classify_bash_policy(
             recommended_next_action="No action needed.",
         )
 
-    if not scan.changed:
+    if not scan.changed or not _has_actionable_entity(scan):
         return PolicyDecision(
             action=HookAction.ALLOW,
             matched_policy="no_sensitive_change",

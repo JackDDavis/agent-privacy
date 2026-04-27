@@ -20,6 +20,7 @@ PLACEHOLDER_MAP = {
     "account_number": "[ACCOUNT_NUMBER]",
     "secret": "[SECRET]",
 }
+NON_SENSITIVE_ENTITY_GROUPS = {"private_date"}
 UNIX_PATH_RE = re.compile(r"(?<![\w.+:/-])/(?:[^\s/]+/)*[^\s/]+")
 WINDOWS_PATH_RE = re.compile(r"(?<!\w)[A-Za-z]:\\(?:[^\s\\]+\\)*[^\s\\]+")
 URL_RE = re.compile(r"\b(?:https?|wss?|ftp)://[^\s]+")
@@ -224,6 +225,7 @@ def filter_text(req: FilterRequest):
             end=r["end"],
         )
         for r in results
+        if r["entity_group"] not in NON_SENSITIVE_ENTITY_GROUPS
     ]
 
     safe_path_ranges = [Range(start=start, end=end) for start, end in _find_safe_path_ranges(req.text)]

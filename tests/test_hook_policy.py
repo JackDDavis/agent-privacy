@@ -79,6 +79,28 @@ class HookPolicyTests(unittest.TestCase):
         self.assertEqual(decision.user_choices, ["allow", "redact", "handoff"])
         self.assertEqual(decision.redacted_output, "Email [PRIVATE_EMAIL] the report.")
 
+    def test_prompt_date_only_content_is_allowed(self):
+        decision = classify_prompt_policy(
+            "Document created on 2026-04-27.",
+            self.make_scan(
+                original="Document created on 2026-04-27.",
+                redacted="Document created on [PRIVATE_DATE].",
+                spans=[
+                    SpanLike(
+                        entity_group="private_date",
+                        score=1.0,
+                        word="2026-04-27",
+                        start=20,
+                        end=30,
+                    )
+                ],
+                changed=True,
+            ),
+        )
+        self.assertEqual(decision.action, HookAction.ALLOW)
+        self.assertEqual(decision.risk_level, RiskLevel.NONE)
+        self.assertEqual(decision.matched_policy, "prompt_clean")
+
     def test_prompt_high_risk_secret_is_handoff(self):
         decision = classify_prompt_policy(
             "The secret is abc123.",
@@ -198,6 +220,29 @@ class HookPolicyTests(unittest.TestCase):
         self.assertEqual(decision.action, HookAction.ALLOW)
         self.assertEqual(decision.matched_policy, "no_sensitive_change")
         self.assertEqual(decision.risk_level, RiskLevel.NONE)
+
+    def test_bash_date_only_output_is_allowed(self):
+        decision = classify_bash_policy(
+            command="stat document.docx",
+            content="Birth: 2026-04-27",
+            scan=self.make_scan(
+                original="Birth: 2026-04-27",
+                redacted="Birth: [PRIVATE_DATE]",
+                spans=[
+                    SpanLike(
+                        entity_group="private_date",
+                        score=1.0,
+                        word="2026-04-27",
+                        start=7,
+                        end=17,
+                    )
+                ],
+                changed=True,
+            ),
+        )
+        self.assertEqual(decision.action, HookAction.ALLOW)
+        self.assertEqual(decision.risk_level, RiskLevel.NONE)
+        self.assertEqual(decision.matched_policy, "no_sensitive_change")
 
     def test_high_risk_entity_in_bash_is_handoff(self):
         decision = classify_bash_policy(
