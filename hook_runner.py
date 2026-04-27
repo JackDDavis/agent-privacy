@@ -203,6 +203,19 @@ def handle_tool_output(payload: dict) -> dict:
     tool_name = payload.get("tool_name", "")
     tool_response = payload.get("tool_response", "")
 
+    # Extract command from tool_input (Codex passes command here)
+    tool_input = payload.get("tool_input", {})
+    command = ""
+    if isinstance(tool_input, dict):
+        command = tool_input.get("command", "")
+    elif isinstance(tool_input, str):
+        command = tool_input
+
+    # Skip scanning for commands that produce system metadata (ls, git log, etc.)
+    # These contain usernames/dates the NER model misidentifies as PII.
+    if command and _is_metadata_command(command):
+        return {}
+
     # Extract content from tool_response
     if isinstance(tool_response, dict):
         content = (
@@ -293,6 +306,27 @@ _RISKY_COMMAND_PATTERNS = [
 def _structural_risky_match(command: str) -> bool:
     """Pattern-match only, no scan_text needed."""
     return any(p.search(command) for p in _RISKY_COMMAND_PATTERNS)
+
+
+# Commands whose output is system metadata (usernames, file perms, dates)
+# and will produce false-positive PII detections from the NER model.
+_METADATA_COMMAND_PREFIXES = (
+    "ls", "ll", "la", "dir",
+    "stat", "file", "find", "locate",
+    "git log", "git show", "git diff", "git blame", "git status",
+    "git branch", "git stash", "git remote",
+    "ps ", "top", "htop", "who", "w ", "id ",
+    "df ", "du ", "mount", "lsblk",
+    "systemctl", "journalctl", "service ",
+    "docker ps", "docker images", "docker inspect",
+    "npm ls", "pip list", "pip show",
+)
+
+
+def _is_metadata_command(command: str) -> bool:
+    """Return True if the command produces system metadata output prone to false positives."""
+    stripped = command.strip()
+    return any(stripped.startswith(p) or stripped == p.strip() for p in _METADATA_COMMAND_PREFIXES)
 
 
 def handle_pre_bash(payload: dict) -> dict:

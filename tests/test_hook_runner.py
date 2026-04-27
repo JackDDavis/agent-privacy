@@ -25,6 +25,7 @@ from hook_runner import (
     _detect_prefix,
     _format_handoff_result,
     _structural_risky_match,
+    _is_metadata_command,
     handle_pre_bash,
     handle_prompt,
     handle_tool_output,
@@ -413,6 +414,20 @@ class TestHandlePreBash(unittest.TestCase):
 # ======================================================================
 # _structural_risky_match tests
 # ======================================================================
+
+
+class TestIsMetadataCommand(unittest.TestCase):
+    def test_ls_is_metadata(self):
+        self.assertTrue(_is_metadata_command("ls -la /foo"))
+
+    def test_git_log_is_metadata(self):
+        self.assertTrue(_is_metadata_command("git log --oneline"))
+
+    def test_grep_is_not_metadata(self):
+        self.assertFalse(_is_metadata_command("grep password /etc/shadow"))
+
+    def test_cat_is_not_metadata(self):
+        self.assertFalse(_is_metadata_command("cat /etc/passwd"))
 
 
 class TestStructuralRiskyMatch(unittest.TestCase):
