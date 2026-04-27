@@ -211,10 +211,6 @@ def handle_tool_output(payload: dict) -> dict:
     elif isinstance(tool_input, str):
         command = tool_input
 
-    # Skip non-Bash tools (Read, Explore, List, etc.) and safe file types
-    if _should_skip_tool_output(tool_name, tool_input):
-        return {}
-
     # Skip scanning for commands that produce system metadata (ls, git log, etc.)
     # These contain usernames/dates the NER model misidentifies as PII.
     if command and _is_metadata_command(command):
@@ -327,44 +323,6 @@ _METADATA_COMMAND_PREFIXES = (
 )
 
 
-
-# File extensions and tool types that are safe to skip scanning
-_SAFE_FILE_EXTENSIONS = {
-    ".md", ".json", ".yaml", ".yml", ".toml", ".txt", ".cfg", ".ini",
-    ".sh", ".bash", ".zsh", ".fish",
-    ".py", ".js", ".ts", ".jsx", ".tsx", ".go", ".rs", ".rb", ".java",
-    ".c", ".cpp", ".h", ".hpp", ".cs", ".swift", ".kt",
-    ".html", ".css", ".scss", ".less", ".xml", ".svg",
-    ".lock", ".gitignore", ".dockerignore", ".editorconfig",
-}
-
-_SAFE_TOOL_NAMES = {
-    "read", "explore", "list", "glob", "grep", "view",
-    "list_directory", "read_file", "search_files",
-    "Read", "Explore", "List", "Glob", "Grep", "View",
-}
-
-
-def _should_skip_tool_output(tool_name: str, tool_input) -> bool:
-    """Return True if this tool output is safe to skip scanning.
-
-    Skips non-Bash read/explore operations and known-safe file types
-    that don't contain user-generated PII content.
-    """
-    # Skip known safe tool types (file reads, directory listings, searches)
-    if tool_name in _SAFE_TOOL_NAMES:
-        return True
-
-    # For Bash commands, check metadata command list (handled elsewhere)
-    # For other tools, check if they're reading a safe file type
-    if isinstance(tool_input, dict):
-        path = tool_input.get("path", "") or tool_input.get("file_path", "")
-        if path:
-            ext = Path(path).suffix.lower()
-            if ext in _SAFE_FILE_EXTENSIONS:
-                return True
-
-    return False
 
 def _is_metadata_command(command: str) -> bool:
     """Return True if the command produces system metadata output prone to false positives."""
