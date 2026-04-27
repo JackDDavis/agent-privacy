@@ -29,7 +29,7 @@ from hook_policy import (
 # Constants
 # ---------------------------------------------------------------------------
 
-_PREFIX_RE = re.compile(r"^\[(allow|redact|handoff)\]\s*", re.IGNORECASE)
+_PREFIX_RE = re.compile(r"^(?:\[)?(allow|redact|handoff)(?:\])?\s*", re.IGNORECASE)
 
 DEGRADED_PROMPT_MSG = (
     "[PRIVACY FILTER DEGRADED] The privacy filter service is unreachable.\n"
