@@ -311,7 +311,7 @@ def _structural_risky_match(command: str) -> bool:
 # Commands whose output is system metadata (usernames, file perms, dates)
 # and will produce false-positive PII detections from the NER model.
 _METADATA_COMMAND_PREFIXES = (
-    "ls", "ll", "la", "dir",
+    "ls", "ll", "la", "dir", "pwd",
     "stat", "file", "find", "locate",
     "git log", "git show", "git diff", "git blame", "git status",
     "git branch", "git stash", "git remote",

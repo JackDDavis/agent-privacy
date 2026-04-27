@@ -88,7 +88,7 @@ def audit_decision(
 
 def ensure_server() -> bool:
     try:
-        requests.get(HEALTH_URL, timeout=1).raise_for_status()
+        requests.get(HEALTH_URL, timeout=5).raise_for_status()
         return True
     except Exception:
         pass
@@ -96,7 +96,7 @@ def ensure_server() -> bool:
     with START_LOCK_PATH.open("w", encoding="utf-8") as lock_file:
         fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
         try:
-            requests.get(HEALTH_URL, timeout=1).raise_for_status()
+            requests.get(HEALTH_URL, timeout=5).raise_for_status()
             return True
         except Exception:
             pass
@@ -113,7 +113,7 @@ def ensure_server() -> bool:
         for _ in range(30):
             time.sleep(1)
             try:
-                requests.get(HEALTH_URL, timeout=1).raise_for_status()
+                requests.get(HEALTH_URL, timeout=5).raise_for_status()
                 return True
             except Exception:
                 continue
