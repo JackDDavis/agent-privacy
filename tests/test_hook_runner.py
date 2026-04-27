@@ -211,6 +211,15 @@ class TestHandlePrompt(unittest.TestCase):
         self.assertIn("[LOCAL AGENT RESULT]", submit)
         _route.assert_called_once()
 
+    @patch("hook_runner.route_to_local_agent", return_value="Summary: Done locally.")
+    @patch("hook_runner.scan_text", return_value=_clean_scan())
+    def test_handoff_prefix_executes_even_for_clean_prompt(self, _scan, _route, _cfg, _audit):
+        result = handle_prompt({"prompt": "[handoff] Summarize the plan."})
+        self.assertIn("hookSpecificOutput", result)
+        submit = result["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("[LOCAL AGENT RESULT]", submit)
+        _route.assert_called_once()
+
     @patch("hook_runner.route_to_local_agent", side_effect=RuntimeError("agent down"))
     @patch("hook_runner.scan_text", return_value=_low_risk_scan())
     def test_handoff_failure_blocks(self, _scan, _route, _cfg, _audit):

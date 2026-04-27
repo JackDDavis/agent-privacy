@@ -316,6 +316,11 @@ class HookPolicyTests(unittest.TestCase):
         )
         result = route_to_local_agent(OPENCLAW_DEFAULT, self._make_request())
         self.assertEqual(result, "Agent reply")
+        cmd = mock_run.call_args.args[0]
+        self.assertEqual(cmd[0], str(hook_policy.OPENCLAW_WSL_BIN))
+        self.assertIn("--json", cmd)
+        self.assertIn("--timeout", cmd)
+        self.assertEqual(mock_run.call_args.kwargs["timeout"], 135)
 
     @patch("hook_policy.subprocess.run")
     def test_route_to_local_agent_nonzero_exit_raises(self, mock_run):
@@ -354,6 +359,17 @@ class HookPolicyTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             route_to_local_agent(OPENCLAW_DEFAULT, self._make_request())
 
+    @patch("hook_policy.subprocess.run")
+    def test_route_to_local_agent_custom_non_openclaw_command_uses_config_timeout(self, mock_run):
+        mock_run.return_value = MagicMock(returncode=0, stdout="plain output", stderr="")
+        cfg = LocalAgentConfig(command=["my-agent", "run"], message_flag="-m", use_json=False, timeout=60)
+        result = route_to_local_agent(cfg, self._make_request())
+        self.assertEqual(result, "plain output")
+        cmd = mock_run.call_args.args[0]
+        self.assertEqual(cmd[:2], ["my-agent", "run"])
+        self.assertNotIn("--timeout", cmd)
+        self.assertEqual(mock_run.call_args.kwargs["timeout"], 60)
+
     # ------------------------------------------------------------------
     # shape_return_payload
     # ------------------------------------------------------------------
@@ -386,7 +402,7 @@ class HookPolicyTests(unittest.TestCase):
     def test_load_config_file_absent(self, mock_path):
         mock_path.read_text.side_effect = FileNotFoundError
         config = load_local_agent_config()
-        self.assertEqual(config.timeout, 45)
+        self.assertEqual(config.timeout, 120)
         self.assertEqual(config.command, OPENCLAW_DEFAULT.command)
 
     @patch("hook_policy.AGENT_CONFIG_PATH")
@@ -408,7 +424,7 @@ class HookPolicyTests(unittest.TestCase):
     def test_load_config_malformed_json(self, mock_path):
         mock_path.read_text.return_value = "not valid json {{"
         config = load_local_agent_config()
-        self.assertEqual(config.timeout, 45)
+        self.assertEqual(config.timeout, 120)
 
     # ------------------------------------------------------------------
     # Preserved tests

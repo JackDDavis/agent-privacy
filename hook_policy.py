@@ -3,6 +3,7 @@ from __future__ import annotations
 import fcntl
 import json
 import re
+import shutil
 import subprocess
 import time
 from pathlib import Path
@@ -54,11 +55,12 @@ OPENCLAW_COMMANDS = (
     ("openclaw", "sessions"),
 )
 
+OPENCLAW_WSL_BIN = Path.home() / ".npm-global" / "bin" / "openclaw"
 OPENCLAW_DEFAULT = LocalAgentConfig(
-    command=["openclaw", "agent", "--agent", "main"],
+    command=[str(OPENCLAW_WSL_BIN), "agent", "--agent", "main"],
     message_flag="--message",
     use_json=True,
-    timeout=45,
+    timeout=120,
 )
 AGENT_CONFIG_PATH = Path.home() / ".config" / "privacy-filter" / "agent.json"
 
@@ -453,6 +455,28 @@ def load_local_agent_config() -> LocalAgentConfig:
         return OPENCLAW_DEFAULT
 
 
+def _resolve_agent_command(command: list[str]) -> list[str]:
+    if not command:
+        return command
+
+    executable = command[0]
+    if Path(executable).name != "openclaw":
+        return command
+
+    if OPENCLAW_WSL_BIN.exists():
+        return [str(OPENCLAW_WSL_BIN), *command[1:]]
+
+    discovered = shutil.which("openclaw")
+    if discovered:
+        return [discovered, *command[1:]]
+
+    return command
+
+
+def _is_openclaw_invocation(command: list[str]) -> bool:
+    return bool(command) and Path(command[0]).name == "openclaw"
+
+
 def route_to_local_agent(config: LocalAgentConfig, request: HandoffRequest) -> str:
     message = build_handoff_message(
         source=request.source,
@@ -461,44 +485,49 @@ def route_to_local_agent(config: LocalAgentConfig, request: HandoffRequest) -> s
         reason=request.reason,
     )
 
-    cmd = list(config.command)
-    if config.use_json:
+    cmd = _resolve_agent_command(list(config.command))
+    if config.use_json and "--json" not in cmd:
         cmd.append("--json")
+    if _is_openclaw_invocation(cmd) and "--timeout" not in cmd:
+        cmd.extend(["--timeout", str(config.timeout)])
     cmd.extend([config.message_flag, message])
+    run_timeout = config.timeout + 15 if _is_openclaw_invocation(cmd) else config.timeout
 
     try:
         proc = subprocess.run(
-            cmd, capture_output=True, text=True, timeout=config.timeout, check=False
+            cmd, capture_output=True, text=True, timeout=run_timeout, check=False
         )
     except subprocess.TimeoutExpired as exc:
         raise RuntimeError(
-            f"Local agent timed out after {config.timeout}s"
+            f"Local agent timed out after {run_timeout}s"
         ) from exc
 
     if proc.returncode != 0:
-        raise RuntimeError(f"Local agent failed with exit code {proc.returncode}")
+        stderr = proc.stderr.strip()
+        detail = f": {stderr}" if stderr else ""
+        raise RuntimeError(f"Local agent failed with exit code {proc.returncode}{detail}")
 
     stdout = proc.stdout.strip()
 
-    # FR-018: retry once on empty stdout (with small delay)
     if not stdout:
-        import time
         time.sleep(0.25)
         try:
             proc = subprocess.run(
                 cmd,
                 capture_output=True,
                 text=True,
-                timeout=config.timeout,
+                timeout=run_timeout,
                 check=False,
             )
         except subprocess.TimeoutExpired as exc:
             raise RuntimeError(
-                f"Local agent timed out on retry after {config.timeout}s"
+                f"Local agent timed out on retry after {run_timeout}s"
             ) from exc
 
         if proc.returncode != 0:
-            raise RuntimeError(f"Local agent failed on retry with exit code {proc.returncode}")
+            stderr = proc.stderr.strip()
+            detail = f": {stderr}" if stderr else ""
+            raise RuntimeError(f"Local agent failed on retry with exit code {proc.returncode}{detail}")
 
         stdout = proc.stdout.strip()
         if not stdout:

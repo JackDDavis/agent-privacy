@@ -119,9 +119,10 @@ def handle_prompt(payload: dict) -> dict:
 
     prefix, stripped = _detect_prefix(prompt)
 
-    # Bare prefix with no content (e.g. user just typed "handoff") -> pass through
+    # Bare prefix with no content -> re-show instructions
     if prefix and not stripped.strip():
-        return {}
+        msg = "[PII GUARD] Please include your prompt after the prefix.\n\nExample: [" + prefix + "] account number: 634922034"
+        return {"continue": False, "stopReason": msg}
 
     # [allow] prefix -> pass through (user explicitly chose allow)
     if prefix == "allow":
@@ -147,13 +148,13 @@ def handle_prompt(payload: dict) -> dict:
     decision = classify_prompt_policy(stripped, scan)
     agent_config = load_local_agent_config()
 
-    if decision.action == HookAction.ALLOW:
-        audit_decision("prompt", decision)
-        return {}
-
     # Handle [handoff] prefix -- always handoff regardless of decision
     if prefix == "handoff":
         return _execute_handoff(stripped, decision, agent_config)
+
+    if decision.action == HookAction.ALLOW:
+        audit_decision("prompt", decision)
+        return {}
 
     # Handle [redact] prefix
     if prefix == "redact":
