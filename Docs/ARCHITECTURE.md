@@ -2,7 +2,7 @@
 
 ## Purpose
 
-`privacy-filter` is a layered privacy-routing system for AI-assisted workflows.
+`privacy-router` is a layered privacy-routing system for AI-assisted workflows.
 
 Its job is to sit between a main agent workflow and trusted local-private execution paths, then decide whether content should:
 

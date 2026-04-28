@@ -1,8 +1,8 @@
-# privacy-filter
+# privacy-router
 
 Layered privacy routing for AI-assisted workflows.
 
-This project provides a local privacy boundary that can sit between a main agent workflow and trusted local-private backends. It detects sensitive content locally, decides whether to allow, redact, hand off, or block, and shapes returned results so downstream agents only receive the minimum safe context they need.
+`privacy-router` provides a local privacy boundary that can sit between a main agent workflow and trusted local-private backends. It detects sensitive content locally, decides whether to allow, redact, hand off, or block, and shapes returned results so downstream agents only receive the minimum safe context they need.
 
 ## Current status
 
@@ -88,6 +88,16 @@ Optional fields:
 - `think`
 - `temperature`
 - `timeout`
+
+## Compatibility note
+
+The public project name is **privacy-router**.
+
+For now, some runtime identifiers still use `privacy-filter` for compatibility with the existing install and config surface, including:
+
+- `~/.config/privacy-filter/...`
+- system service names
+- log and lock file names
 
 ## Current boundaries
 
