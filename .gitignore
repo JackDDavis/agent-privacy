@@ -1,1 +1,7 @@
 .health_ok
+.venv/
+__pycache__/
+.pytest_cache/
+.claude/
+.specify/
+*.bak

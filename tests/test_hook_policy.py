@@ -189,7 +189,7 @@ class HookPolicyTests(unittest.TestCase):
 
     def test_trusted_bounded_source_read_is_allowed(self):
         decision = classify_bash_policy(
-            command="sed -n '1,40p' /home/jack/privacy-filter/Docs/example.md",
+            command="sed -n '1,40p' /home/jack/privacy-filter/docs/example.md",
             content="Contact john@example.com",
             scan=self.make_scan(
                 original="Contact john@example.com",

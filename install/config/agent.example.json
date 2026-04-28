@@ -1,0 +1,11 @@
+{
+  "command": [
+    "/home/<user>/.npm-global/bin/openclaw",
+    "agent",
+    "--agent",
+    "main"
+  ],
+  "message_flag": "--message",
+  "use_json": true,
+  "timeout": 120
+}

@@ -1,0 +1,7 @@
+{
+  "base_url": "http://<ollama-host>:11434",
+  "model": "llama3.1:8b",
+  "think": false,
+  "temperature": 0.1,
+  "timeout": 30
+}
