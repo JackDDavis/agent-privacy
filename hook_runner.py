@@ -26,6 +26,7 @@ from hook_policy import (
     load_local_agent_config,
     audit_decision,
 )
+from handoff_router import classify_handoff_task, route_handoff
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -124,15 +125,19 @@ def _format_handoff_result(result: MinimalSafeResult) -> str:
 
 
 def _execute_handoff(stripped: str, decision, agent_config) -> dict:
-    """Execute handoff to local agent and return hook response."""
+    """Execute handoff via the router and return hook response."""
     request = HandoffRequest(
         source="prompt", command="", content=stripped, reason=decision.reason,
     )
+    # Determine route and audit BEFORE backend call (FR-014).
+    route = classify_handoff_task(
+        request.source, request.command, decision.matched_policy, decision.risk_level
+    )
+    audit_decision("prompt", decision, metadata={"handoff_route": route.value})
     try:
-        raw = route_to_local_agent(agent_config, request)
+        raw = route_handoff(request, decision)
         result = shape_return_payload(raw)
         decision.handoff_result = result
-        audit_decision("prompt", decision)
         _clear_pending_prompt()
         return {
             "hookSpecificOutput": {
@@ -141,7 +146,7 @@ def _execute_handoff(stripped: str, decision, agent_config) -> dict:
             }
         }
     except RuntimeError:
-        audit_decision("prompt", decision, metadata={"handoff_failed": True})
+        audit_decision("prompt", decision, metadata={"handoff_failed": True, "handoff_route": route.value})
         return {"continue": False, "stopReason": HANDOFF_FAILED_MSG}
 
 
@@ -282,12 +287,13 @@ def handle_tool_output(payload: dict) -> dict:
         return {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": DEGRADED_WARN_MSG}}
 
     decision = classify_bash_policy(command, content, scan)
-    audit_decision("tool_output", decision, command=tool_name)
 
     if decision.action == HookAction.ALLOW:
+        audit_decision("tool_output", decision, command=tool_name)
         return {}
 
     if decision.action == HookAction.REDACT:
+        audit_decision("tool_output", decision, command=tool_name)
         return {
             "hookSpecificOutput": {
                 "hookEventName": "PostToolUse",
@@ -300,15 +306,19 @@ def handle_tool_output(payload: dict) -> dict:
         }
 
     if decision.action == HookAction.HANDOFF:
-        agent_config = load_local_agent_config()
         request = HandoffRequest(
             source="file_content",
             command=tool_name,
             content=content,
             reason=decision.reason,
         )
+        # Determine route and audit BEFORE backend call (FR-014).
+        route = classify_handoff_task(
+            request.source, request.command, decision.matched_policy, decision.risk_level
+        )
+        audit_decision("tool_output", decision, command=tool_name, metadata={"handoff_route": route.value})
         try:
-            raw = route_to_local_agent(agent_config, request)
+            raw = route_handoff(request, decision)
             result = shape_return_payload(raw)
             return {
                 "continue": False,
@@ -406,16 +416,25 @@ def handle_pre_bash(payload: dict) -> dict:
     if not intercept:
         return {}
 
-    # Intercept: route to local agent
-    agent_config = load_local_agent_config()
+    # Intercept: route via handoff router (bash_command always → OPENCLAW).
     request = HandoffRequest(
         source="bash_command",
         command=command,
         content=command,
         reason="Pre-execution intercept of potentially risky command.",
     )
+    from hook_models import HookAction, PolicyDecisionResponse
+    _intercept_decision = PolicyDecisionResponse(
+        action=HookAction.HANDOFF,
+        matched_policy="bash_command_intercept",
+        reason="Pre-execution intercept of potentially risky command.",
+    )
+    route = classify_handoff_task(
+        request.source, request.command, _intercept_decision.matched_policy, _intercept_decision.risk_level
+    )
+    audit_decision("pre_bash", _intercept_decision, command=command, metadata={"handoff_route": route.value})
     try:
-        raw = route_to_local_agent(agent_config, request)
+        raw = route_handoff(request, _intercept_decision)
         result = shape_return_payload(raw)
         return {
             "continue": False,

@@ -35,6 +35,7 @@ except ImportError:
     _HAS_UDS = False
 LOG_PATH = Path("/tmp/privacy-filter.log")
 START_LOCK_PATH = Path("/tmp/privacy-filter-start.lock")
+OPENCLAW_LOCK_PATH = Path("/tmp/openclaw-agent.lock")
 AUDIT_LOG_PATH = Path("/tmp/privacy-hook-decisions.jsonl")
 SESSION_ID_RE = re.compile(r"\b[a-f0-9]{8,}(?:-[a-f0-9]{4,}){1,}\b", re.IGNORECASE)
 BOUNDED_READ_COMMANDS = ("sed", "cat", "rg", "head", "tail", "ls", "find", "stat")
@@ -481,6 +482,21 @@ def _is_openclaw_invocation(command: list[str]) -> bool:
     return bool(command) and Path(command[0]).name == "openclaw"
 
 
+def _run_local_agent_subprocess(
+    cmd: list[str], *, run_timeout: int, use_lock: bool
+) -> subprocess.CompletedProcess[str]:
+    if not use_lock:
+        return subprocess.run(
+            cmd, capture_output=True, text=True, timeout=run_timeout, check=False
+        )
+
+    with OPENCLAW_LOCK_PATH.open("w", encoding="utf-8") as lock_file:
+        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+        return subprocess.run(
+            cmd, capture_output=True, text=True, timeout=run_timeout, check=False
+        )
+
+
 def route_to_local_agent(config: LocalAgentConfig, request: HandoffRequest) -> str:
     message = build_handoff_message(
         source=request.source,
@@ -495,11 +511,12 @@ def route_to_local_agent(config: LocalAgentConfig, request: HandoffRequest) -> s
     if _is_openclaw_invocation(cmd) and "--timeout" not in cmd:
         cmd.extend(["--timeout", str(config.timeout)])
     cmd.extend([config.message_flag, message])
-    run_timeout = config.timeout + 15 if _is_openclaw_invocation(cmd) else config.timeout
+    is_openclaw = _is_openclaw_invocation(cmd)
+    run_timeout = config.timeout + 15 if is_openclaw else config.timeout
 
     try:
-        proc = subprocess.run(
-            cmd, capture_output=True, text=True, timeout=run_timeout, check=False
+        proc = _run_local_agent_subprocess(
+            cmd, run_timeout=run_timeout, use_lock=is_openclaw
         )
     except subprocess.TimeoutExpired as exc:
         raise RuntimeError(
@@ -516,12 +533,8 @@ def route_to_local_agent(config: LocalAgentConfig, request: HandoffRequest) -> s
     if not stdout:
         time.sleep(0.25)
         try:
-            proc = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                timeout=run_timeout,
-                check=False,
+            proc = _run_local_agent_subprocess(
+                cmd, run_timeout=run_timeout, use_lock=is_openclaw
             )
         except subprocess.TimeoutExpired as exc:
             raise RuntimeError(

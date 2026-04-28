@@ -4,6 +4,11 @@ from typing import Any
 from pydantic import BaseModel, Field, model_validator
 
 
+class HandoffRoute(str, Enum):
+    DIRECT = "direct"
+    OPENCLAW = "openclaw"
+
+
 class HookAction(str, Enum):
     ALLOW = "allow"
     REDACT = "redact"
@@ -139,6 +144,14 @@ class PostToolUseResponse(PostToolUseResponseBase):
                 additional_context=additional_context,
             ),
         )
+
+
+class DirectInferenceConfig(BaseModel):
+    base_url: str
+    model: str = "llama3.1:8b"
+    think: bool = False
+    temperature: float = 0.1
+    timeout: int = 30
 
 
 class LocalAgentConfig(BaseModel):

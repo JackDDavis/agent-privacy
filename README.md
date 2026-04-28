@@ -2,7 +2,7 @@
 
 Layered privacy routing for AI-assisted workflows.
 
-This project provides a local privacy boundary that can sit between a main agent workflow and a trusted local-private path. It detects sensitive content locally, decides whether to allow, redact, hand off, or block, and shapes the returned result so downstream agents only receive the minimum safe context they need.
+This project provides a local privacy boundary that can sit between a main agent workflow and trusted local-private backends. It detects sensitive content locally, decides whether to allow, redact, hand off, or block, and shapes returned results so downstream agents only receive the minimum safe context they need.
 
 ## Current status
 
@@ -12,21 +12,39 @@ The current implementation supports the main hook-driven workflow:
 - high-risk choice flow with `allow`, `redact`, and `handoff`
 - bare retry commands like `allow` after a block, without forcing the user to paste the sensitive prompt again
 - PostToolUse and PreToolUse privacy enforcement
-- OpenClaw handoff on the trusted local-private path
+- a routed handoff layer with two backends:
+  - **DIRECT** for lower-latency bounded summarization through an Ollama-compatible `/api/chat` endpoint
+  - **OPENCLAW** for higher-risk and command-oriented local-private work
 - a FastAPI-based local filter service at `127.0.0.1:8005`
+
+## Routing model
+
+```mermaid
+flowchart TD
+    Event[Hook event] --> Scan[Local scan and policy]
+    Scan --> Decision{Decision}
+    Decision -->|Allow| Allow[Continue unchanged]
+    Decision -->|Redact| Redact[Return redacted context]
+    Decision -->|Handoff| Route[handoff_router.py]
+    Decision -->|Block| Block[Stop]
+
+    Route --> RouteChoice{Route choice}
+    RouteChoice -->|DIRECT| Direct[Ollama-compatible /api/chat]
+    RouteChoice -->|OPENCLAW| OpenClaw[OpenClaw local agent]
+```
 
 ## What to read
 
-- `Docs/ARCHITECTURE.md` - system structure, responsibilities, and extension points
-- `Docs/FLOWS.md` - prompt, tool-output, pre-bash, degraded-mode, and retry flows
-- `Docs/archive/privacy-hook-implementation-spec.md` - original archived implementation spec
+- `Docs/ARCHITECTURE.md` - system structure, routing layers, and extension points
+- `Docs/FLOWS.md` - prompt, tool-output, pre-bash, degraded-mode, and handoff flows
 
 ## Repository layout
 
 - `main.py` - local filter service
-- `hook_policy.py` - policy, handoff routing, and return shaping
+- `hook_policy.py` - policy classification, local-agent invocation, audit logging
+- `handoff_router.py` - backend route selection and direct-inference dispatch
 - `hook_runner.py` - hook entry point and host-facing behavior
-- `hook_models.py` - shared models
+- `hook_models.py` - shared models and config types
 - `hooks/` - portable hook scripts
 - `install.sh` - install and wiring helper
 - `Docs/ARCHITECTURE.md` - implementation architecture
@@ -48,8 +66,31 @@ cd <repo-root>
 .venv/bin/python -m pytest tests/ -q
 ```
 
+## Direct inference configuration
+
+The DIRECT handoff path reads:
+
+```text
+~/.config/privacy-filter/direct_inference.json
+```
+
+Minimum example:
+
+```json
+{
+  "base_url": "http://<ollama-host>:11434"
+}
+```
+
+Optional fields:
+
+- `model`
+- `think`
+- `temperature`
+- `timeout`
+
 ## Current boundaries
 
-- The current handoff backend is OpenClaw.
-- The project keeps the user-facing decision model at `allow`, `redact`, and `handoff`.
-- If a future direct-inference backend is added, it should remain an internal handoff implementation detail rather than a new user-facing choice.
+- The user-facing decision model stays centered on `allow`, `redact`, and `handoff`.
+- DIRECT routing is intended for bounded summarization-style tasks where a minimal structured result is enough.
+- OPENCLAW remains the conservative path for risky prompts, command-oriented tasks, and unknown combinations.

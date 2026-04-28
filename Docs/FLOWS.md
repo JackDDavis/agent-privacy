@@ -17,6 +17,10 @@ flowchart TD
     Policy --> Redact[Redact]
     Policy --> Handoff[Handoff]
     Policy --> Block[Block]
+
+    Handoff --> Router[handoff_router.py]
+    Router --> Direct[DIRECT backend]
+    Router --> OpenClaw[OPENCLAW backend]
 ```
 
 ## Prompt flow
@@ -29,11 +33,12 @@ flowchart TD
     D -->|Allow| E[Continue unchanged]
     D -->|Redact| F[Return redacted prompt context]
     D -->|High-risk without prefix| G[Show choice block]
-    B -->|handoff prefix| H[Route to local-private path]
+    B -->|handoff prefix| H[Force handoff routing]
     B -->|redact prefix| I[Force redact or upgrade to handoff]
     B -->|allow prefix| J[Forward original prompt without prefix]
     G --> K[Store blocked prompt briefly]
     K --> L[Bare allow/redact/handoff reuses stored prompt]
+    H --> M[handoff_router.py selects backend]
 ```
 
 ### Clean prompt
@@ -81,9 +86,30 @@ If policy upgrades the content to high-risk, the request is handed off instead.
 
 ### Explicit `[handoff] ...`
 
-The prompt is routed to the local-private path even if it would otherwise classify as clean.
+The prompt is routed to the private backend selector even if it would otherwise classify as clean.
 
 On success, the downstream agent receives a `[LOCAL AGENT RESULT]` payload.
+
+## Route-selection flow
+
+```mermaid
+flowchart TD
+    A[Handoff request] --> B{Source / policy / risk}
+    B -->|bounded_source_inspection + medium| C[DIRECT]
+    B -->|prompt_sensitive_content + low or medium| C
+    B -->|prompt_redact_upgraded_to_handoff| C
+    B -->|bash_command| D[OPENCLAW]
+    B -->|secret_search + high| D
+    B -->|high_risk_entities + high| D
+    B -->|prompt_sensitive_content + high| D
+    B -->|unknown combination| D
+```
+
+The current route selection is intentionally conservative:
+
+- DIRECT is used for bounded summarization-style tasks where a minimal structured answer is sufficient
+- OPENCLAW is used for command-oriented, high-risk, and unknown cases
+- backend failures propagate as handoff failures rather than silently falling back
 
 ## Tool-output flow
 
@@ -96,7 +122,7 @@ flowchart TD
     E --> F{Policy result}
     F -->|Allow| G[Continue]
     F -->|Redact| H[Return redacted output]
-    F -->|Handoff| I[Route to local-private path]
+    F -->|Handoff| I[Route through handoff_router.py]
     F -->|Block| J[Stop or degrade based on category]
 ```
 
@@ -113,7 +139,7 @@ Typical behavior:
 
 - verification output usually prefers redaction
 - trusted bounded reads are treated differently from untrusted reads
-- high-risk or secret-oriented cases can route to the local-private path
+- high-risk or secret-oriented cases can route to a private backend
 
 ## Pre-bash flow
 
@@ -122,12 +148,13 @@ flowchart TD
     A[Command received] --> B[Structural risk check]
     B --> C{Risky pattern?}
     C -->|No| D[Allow command]
-    C -->|Yes| E[Block before execution]
+    C -->|Yes| E[Create bash_command handoff]
+    E --> F[handoff_router.py selects OPENCLAW]
 ```
 
 1. A structural check runs before command execution.
 2. The decision is based on command shape rather than full output scanning.
-3. Structurally risky commands can be blocked before execution.
+3. Structurally risky commands can be blocked or routed before execution.
 
 This protects against risky command patterns even before the normal output-routing layer would run.
 
@@ -138,20 +165,29 @@ sequenceDiagram
     participant Host as Host hook
     participant Runner as hook_runner.py
     participant Policy as hook_policy.py
-    participant Local as OpenClaw
+    participant Router as handoff_router.py
+    participant Direct as DIRECT backend
+    participant OC as OpenClaw
 
     Host->>Runner: Event with sensitive content
     Runner->>Policy: Request handoff
-    Policy->>Local: Structured handoff message
-    Local-->>Policy: Private result
-    Policy-->>Runner: Safe shaped result
+    Policy-->>Runner: Handoff decision
+    Runner->>Router: Route request
+    alt DIRECT
+        Router->>Direct: /api/chat request
+        Direct-->>Router: Structured summary
+    else OPENCLAW
+        Router->>OC: Structured handoff message
+        OC-->>Router: Private result
+    end
+    Router-->>Runner: Raw backend text
     Runner-->>Host: [LOCAL AGENT RESULT]
 ```
 
-1. Policy decides that full raw content must stay on the trusted local-private path.
-2. `hook_policy.py` builds a structured handoff message.
-3. The local-private backend processes the raw content.
-4. The result is parsed and reshaped into a minimal safe result.
+1. Policy decides that full raw content must stay on the trusted private path.
+2. `handoff_router.py` selects `DIRECT` or `OPENCLAW`.
+3. The selected backend processes the raw content.
+4. The result is reshaped into a minimal safe result.
 5. `hook_runner.py` formats that result as `[LOCAL AGENT RESULT]` for the downstream agent.
 
 ## Degraded-mode flow
@@ -180,4 +216,4 @@ The public decision model is intentionally small:
 - `redact`
 - `handoff`
 
-Internally, the implementation also uses `block` for enforcement or degraded cases, but the interactive choice model remains centered on those three outcomes.
+Internally, the implementation also uses `block`, `DIRECT`, and `OPENCLAW`, but those stay internal implementation details rather than additional user-facing choices.

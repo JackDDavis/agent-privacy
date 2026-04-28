@@ -198,7 +198,7 @@ class TestHandlePrompt(unittest.TestCase):
         submit = result["hookSpecificOutput"]["additionalContext"]
         self.assertIn("[PRIVATE_EMAIL]", submit)
 
-    @patch("hook_runner.route_to_local_agent", return_value="Summary: Agent handled it.")
+    @patch("hook_runner.route_handoff", return_value="Summary: Agent handled it.")
     @patch("hook_runner.scan_text", return_value=_high_risk_scan())
     def test_redact_prefix_high_risk_upgrades_to_handoff(self, _scan, _route, _cfg, _audit):
         """FR-017: [redact] on high-risk content upgrades to handoff."""
@@ -208,7 +208,7 @@ class TestHandlePrompt(unittest.TestCase):
         self.assertIn("[LOCAL AGENT RESULT]", submit)
         _route.assert_called_once()
 
-    @patch("hook_runner.route_to_local_agent", return_value="Summary: Done locally.")
+    @patch("hook_runner.route_handoff", return_value="Summary: Done locally.")
     @patch("hook_runner.scan_text", return_value=_low_risk_scan())
     def test_handoff_prefix_executes_handoff(self, _scan, _route, _cfg, _audit):
         result = handle_prompt({"prompt": "[handoff] Email john@example.com"})
@@ -217,7 +217,7 @@ class TestHandlePrompt(unittest.TestCase):
         self.assertIn("[LOCAL AGENT RESULT]", submit)
         _route.assert_called_once()
 
-    @patch("hook_runner.route_to_local_agent", return_value="Summary: Done locally.")
+    @patch("hook_runner.route_handoff", return_value="Summary: Done locally.")
     @patch("hook_runner.scan_text", return_value=_clean_scan())
     def test_handoff_prefix_executes_even_for_clean_prompt(self, _scan, _route, _cfg, _audit):
         result = handle_prompt({"prompt": "[handoff] Summarize the plan."})
@@ -226,7 +226,7 @@ class TestHandlePrompt(unittest.TestCase):
         self.assertIn("[LOCAL AGENT RESULT]", submit)
         _route.assert_called_once()
 
-    @patch("hook_runner.route_to_local_agent", side_effect=RuntimeError("agent down"))
+    @patch("hook_runner.route_handoff", side_effect=RuntimeError("agent down"))
     @patch("hook_runner.scan_text", return_value=_low_risk_scan())
     def test_handoff_failure_blocks(self, _scan, _route, _cfg, _audit):
         result = handle_prompt({"prompt": "[handoff] Email john@example.com"})
@@ -294,10 +294,9 @@ class TestHandleToolOutput(unittest.TestCase):
         self.assertIn("PRIVACY FILTER", ctx)
         self.assertIn("[PRIVATE_EMAIL]", ctx)
 
-    @patch("hook_runner.route_to_local_agent", return_value="Summary: Handled.")
-    @patch("hook_runner.load_local_agent_config", return_value=_DEFAULT_AGENT_CONFIG)
+    @patch("hook_runner.route_handoff", return_value="Summary: Handled.")
     @patch("hook_runner.scan_text", return_value=_high_risk_scan())
-    def test_high_risk_output_handoff(self, _scan, _cfg, _route, _audit):
+    def test_high_risk_output_handoff(self, _scan, _route, _audit):
         result = handle_tool_output({
             "tool_name": "echo test",
             "tool_response": "The secret is abc123",
@@ -365,7 +364,7 @@ class TestHandlePreBash(unittest.TestCase):
         result = handle_pre_bash({"tool_input": {"command": "openclaw doctor"}})
         self.assertEqual(result, {})
 
-    @patch("hook_runner.route_to_local_agent", return_value="Summary: Found secrets.")
+    @patch("hook_runner.route_handoff", return_value="Summary: Found secrets.")
     @patch("hook_runner.scan_text", return_value=_clean_scan())
     def test_secret_search_intercepted(self, _scan, _route, _cfg, _audit):
         result = handle_pre_bash({
@@ -397,7 +396,7 @@ class TestHandlePreBash(unittest.TestCase):
         })
         self.assertEqual(result, {})
 
-    @patch("hook_runner.route_to_local_agent", side_effect=RuntimeError("agent down"))
+    @patch("hook_runner.route_handoff", side_effect=RuntimeError("agent down"))
     @patch("hook_runner.scan_text", return_value=_clean_scan())
     def test_agent_failure_blocks(self, _scan, _route, _cfg, _audit):
         result = handle_pre_bash({

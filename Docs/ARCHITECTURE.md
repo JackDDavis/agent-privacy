@@ -4,14 +4,14 @@
 
 `privacy-filter` is a layered privacy-routing system for AI-assisted workflows.
 
-Its job is to sit between a main agent workflow and a trusted local-private path, then decide whether content should:
+Its job is to sit between a main agent workflow and trusted local-private execution paths, then decide whether content should:
 
 - continue unchanged
 - continue in redacted form
-- be handed off to a local-private agent
+- be handed off to a private backend
 - be blocked
 
-The implementation is intentionally split into a few small layers rather than one large hook script.
+The implementation is intentionally split into small layers rather than one large hook script.
 
 ## System overview
 
@@ -20,9 +20,13 @@ flowchart LR
     Host[Host hook environment] --> Runner[hook_runner.py\nHook adapter]
     Runner --> Policy[hook_policy.py\nPolicy and routing]
     Policy --> Filter[main.py\nLocal filter service]
-    Policy -->|handoff| Local[OpenClaw\nLocal-private backend]
+    Policy --> Router[handoff_router.py\nBackend router]
+    Router -->|DIRECT| Direct[Ollama-compatible\n/api/chat backend]
+    Router -->|OPENCLAW| OpenClaw[OpenClaw\nlocal-private backend]
     Filter --> Policy
-    Local --> Policy
+    Direct --> Router
+    OpenClaw --> Router
+    Router --> Policy
     Policy --> Runner
     Runner --> Host
 ```
@@ -46,29 +50,50 @@ Important behavior:
 - ordinary URLs are preserved unless sensitive query or auth material must be masked
 - date-only content is treated as non-sensitive
 
-## Layer 2: Policy and routing
+## Layer 2: Policy and audit
 
 **File:** `hook_policy.py`
 
-This layer converts scan results into workflow decisions.
+This layer converts scan results into workflow decisions and owns the common handoff plumbing.
 
 Responsibilities:
 
 - classify prompt and tool-output events
 - distinguish low-risk redaction from high-risk handoff
 - separate degraded-mode behavior from privacy-policy behavior
-- route local-private handoff requests
-- shape returned local-agent output into a safe downstream result
+- build structured handoff messages
+- invoke OpenClaw for OPENCLAW-routed requests
+- write audit records, including route metadata
 
 Important behavior:
 
 - clean content -> allow
 - low-risk content -> redact
 - high-risk prompt content -> explicit choice before handoff
-- the handoff path prefers a compatible local OpenClaw installation over incompatible PATH entries
 - OpenClaw is invoked with structured output and an explicit timeout budget
+- OpenClaw execution is serialized with a lock so overlapping local-agent calls do not collide
 
-## Layer 3: Hook adapter
+## Layer 3: Backend routing
+
+**File:** `handoff_router.py`
+
+This layer decides which private backend should execute a handoff.
+
+Responsibilities:
+
+- classify handoff requests into `DIRECT` or `OPENCLAW`
+- load direct-inference configuration
+- call an Ollama-compatible `/api/chat` backend for DIRECT requests
+- propagate backend failures without silently falling back
+
+Important behavior:
+
+- bounded file inspection at medium risk can use DIRECT
+- low/medium prompt-sensitive handoffs can use DIRECT
+- bash-command handoffs always use OPENCLAW
+- unknown combinations default to OPENCLAW
+
+## Layer 4: Hook adapter
 
 **File:** `hook_runner.py`
 
@@ -78,8 +103,9 @@ Responsibilities:
 
 - translate hook payloads into policy calls
 - emit hook-compatible responses
-- preserve the simple user-facing decision model
+- preserve the small user-facing decision model
 - keep retry UX coherent after blocked prompts
+- shape routed handoff results into downstream-safe payloads
 
 Important behavior:
 
@@ -87,8 +113,9 @@ Important behavior:
 - high-risk prompts show a choice block
 - a short-lived pending prompt is remembered so a bare `allow`, `redact`, or `handoff` can apply to the previously blocked prompt
 - successful handoff returns a `[LOCAL AGENT RESULT]` payload
+- audit records include `handoff_route` before backend execution
 
-## Layer 4: Host integration
+## Layer 5: Host integration
 
 **Files:** `hooks/`, `install.sh`
 
@@ -100,16 +127,6 @@ Responsibilities:
 - keep shell glue thin
 - avoid duplicating policy logic in wrappers
 
-## Layer 5: Local-private execution path
-
-**Current backend:** OpenClaw
-
-Responsibilities:
-
-- receive full sensitive content on the trusted local path
-- perform private reasoning or contextual inspection locally
-- return only a minimum safe summary or actionable result needed downstream
-
 ## Component responsibilities
 
 ```mermaid
@@ -119,45 +136,49 @@ flowchart TD
     A --> A3[Health and filter API]
 
     B[hook_policy.py] --> B1[Decision logic]
-    B --> B2[Handoff routing]
-    B --> B3[Return shaping]
+    B --> B2[Audit logging]
+    B --> B3[OpenClaw invocation]
+    B --> B4[Handoff message shaping]
 
-    C[hook_runner.py] --> C1[Hook payload normalization]
-    C --> C2[User-facing hook responses]
-    C --> C3[Retry UX state]
+    C[handoff_router.py] --> C1[Route classification]
+    C --> C2[Direct config loading]
+    C --> C3[DIRECT backend dispatch]
 
-    D[hooks/] --> D1[Host wiring]
-    D --> D2[Thin shell wrappers]
+    D[hook_runner.py] --> D1[Hook payload normalization]
+    D --> D2[User-facing hook responses]
+    D --> D3[Retry UX state]
 
-    E[OpenClaw] --> E1[Private reasoning]
-    E --> E2[Local contextual work]
+    E[hooks/] --> E1[Host wiring]
+    E --> E2[Thin shell wrappers]
 ```
 
 ## Request path
 
 At a high level, requests move through the system like this:
 
-1. Host hook script receives an event.
+1. A host hook script receives an event.
 2. `hook_runner.py` normalizes the event.
 3. `hook_policy.py` scans or classifies the content.
 4. The policy layer decides `allow`, `redact`, `handoff`, or `block`.
-5. If handoff runs, the local-private backend returns a safe shaped result.
-6. The hook adapter emits a host-compatible response.
+5. If handoff is required, `handoff_router.py` chooses `DIRECT` or `OPENCLAW`.
+6. The selected private backend returns raw backend text.
+7. The hook adapter emits a host-compatible safe result.
 
 ## Repository map
 
 - `main.py` - local filter service
-- `hook_policy.py` - policy, routing, return shaping
+- `hook_policy.py` - policy, OpenClaw routing, audit logging
+- `handoff_router.py` - route selection and direct inference dispatch
 - `hook_runner.py` - host-facing entrypoint
-- `hook_models.py` - shared models
+- `hook_models.py` - shared models and config types
 - `hooks/` - portable hook scripts
-- `tests/` - policy, runner, and service regressions
+- `tests/` - policy, router, runner, and service regressions
 
 ## Extension points
 
 The current implementation is intentionally narrow, but the architecture leaves room for:
 
-- alternate local-private backends through config-level command overrides
+- alternate DIRECT-compatible backends through config-level command changes
 - additional host hook integrations
 - richer operational supervision around the local filter service
-- a future internal handoff router, if a second private backend is ever added
+- additional private backends behind the routing layer without changing the user-facing choice model
