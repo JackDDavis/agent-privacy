@@ -84,7 +84,7 @@ Use the template as the basis for your Codex hook configuration, then replace `<
 ## 4. Start the filter service
 
 ```bash
-.venv/bin/uvicorn main:app --host 127.0.0.1 --port 8005
+.venv/bin/uvicorn privacy_router.main:app --host 127.0.0.1 --port 8005
 ```
 
 ## 5. Validate the install

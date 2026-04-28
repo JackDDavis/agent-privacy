@@ -17,10 +17,10 @@ The implementation is intentionally split into small layers rather than one larg
 
 ```mermaid
 flowchart LR
-    Host[Host hook environment] --> Runner[hook_runner.py\nHook adapter]
-    Runner --> Policy[hook_policy.py\nPolicy and routing]
-    Policy --> Filter[main.py\nLocal filter service]
-    Policy --> Router[handoff_router.py\nBackend router]
+    Host[Host hook environment] --> Runner[privacy_router/hook_runner.py\nHook adapter]
+    Runner --> Policy[privacy_router/hook_policy.py\nPolicy and routing]
+    Policy --> Filter[privacy_router/main.py\nLocal filter service]
+    Policy --> Router[privacy_router/handoff_router.py\nBackend router]
     Router -->|DIRECT| Direct[Ollama-compatible\n/api/chat backend]
     Router -->|OPENCLAW| OpenClaw[OpenClaw\nlocal-private backend]
     Filter --> Policy
@@ -33,7 +33,7 @@ flowchart LR
 
 ## Layer 1: Local filter service
 
-**File:** `main.py`
+**File:** `privacy_router/main.py`
 
 This service wraps the local classification model and exposes the runtime filter API.
 
@@ -52,7 +52,7 @@ Important behavior:
 
 ## Layer 2: Policy and audit
 
-**File:** `hook_policy.py`
+**File:** `privacy_router/hook_policy.py`
 
 This layer converts scan results into workflow decisions and owns the common handoff plumbing.
 
@@ -75,7 +75,7 @@ Important behavior:
 
 ## Layer 3: Backend routing
 
-**File:** `handoff_router.py`
+**File:** `privacy_router/handoff_router.py`
 
 This layer decides which private backend should execute a handoff.
 
@@ -95,7 +95,7 @@ Important behavior:
 
 ## Layer 4: Hook adapter
 
-**File:** `hook_runner.py`
+**File:** `privacy_router/hook_runner.py`
 
 This is the host-facing adapter used by supported hook environments.
 
@@ -123,7 +123,7 @@ This layer wires host-specific hook events to the Python entrypoint.
 
 Responsibilities:
 
-- connect host hook events to `hook_runner.py`
+- connect host hook events to `privacy_router.hook_runner`
 - keep shell glue thin
 - avoid duplicating policy logic in wrappers
 
@@ -131,20 +131,20 @@ Responsibilities:
 
 ```mermaid
 flowchart TD
-    A[main.py] --> A1[Model inference]
+    A[privacy_router/main.py] --> A1[Model inference]
     A --> A2[Typed redaction]
     A --> A3[Health and filter API]
 
-    B[hook_policy.py] --> B1[Decision logic]
+    B[privacy_router/hook_policy.py] --> B1[Decision logic]
     B --> B2[Audit logging]
     B --> B3[OpenClaw invocation]
     B --> B4[Handoff message shaping]
 
-    C[handoff_router.py] --> C1[Route classification]
+    C[privacy_router/handoff_router.py] --> C1[Route classification]
     C --> C2[Direct config loading]
     C --> C3[DIRECT backend dispatch]
 
-    D[hook_runner.py] --> D1[Hook payload normalization]
+    D[privacy_router/hook_runner.py] --> D1[Hook payload normalization]
     D --> D2[User-facing hook responses]
     D --> D3[Retry UX state]
 
@@ -157,20 +157,20 @@ flowchart TD
 At a high level, requests move through the system like this:
 
 1. A host hook script receives an event.
-2. `hook_runner.py` normalizes the event.
-3. `hook_policy.py` scans or classifies the content.
+2. `privacy_router/hook_runner.py` normalizes the event.
+3. `privacy_router/hook_policy.py` scans or classifies the content.
 4. The policy layer decides `allow`, `redact`, `handoff`, or `block`.
-5. If handoff is required, `handoff_router.py` chooses `DIRECT` or `OPENCLAW`.
+5. If handoff is required, `privacy_router/handoff_router.py` chooses `DIRECT` or `OPENCLAW`.
 6. The selected private backend returns raw backend text.
 7. The hook adapter emits a host-compatible safe result.
 
 ## Repository map
 
-- `main.py` - local filter service
-- `hook_policy.py` - policy, OpenClaw routing, audit logging
-- `handoff_router.py` - route selection and direct inference dispatch
-- `hook_runner.py` - host-facing entrypoint
-- `hook_models.py` - shared models and config types
+- `privacy_router/main.py` - local filter service
+- `privacy_router/hook_policy.py` - policy, OpenClaw routing, audit logging
+- `privacy_router/handoff_router.py` - route selection and direct inference dispatch
+- `privacy_router/hook_runner.py` - host-facing entrypoint
+- `privacy_router/hook_models.py` - shared models and config types
 - `hooks/` - portable hook scripts
 - `tests/` - policy, router, runner, and service regressions
 

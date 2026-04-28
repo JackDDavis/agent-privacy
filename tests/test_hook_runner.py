@@ -1,4 +1,4 @@
-"""Tests for hook_runner.py — the Claude Code hook entry point."""
+"""Tests for privacy_router.hook_runner.py — the Claude Code hook entry point."""
 import json
 import sys
 from pathlib import Path
@@ -7,7 +7,7 @@ from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from hook_models import (
+from privacy_router.hook_models import (
     HookAction,
     HandoffRequest,
     LocalAgentConfig,
@@ -15,8 +15,8 @@ from hook_models import (
     RiskLevel,
     SpanLike,
 )
-from hook_policy import FilterScanResult, PolicyDecision
-from hook_runner import (
+from privacy_router.hook_policy import FilterScanResult, PolicyDecision
+from privacy_router.hook_runner import (
     CHOICE_BLOCK_MSG,
     DEGRADED_BASH_MSG,
     DEGRADED_PROMPT_MSG,
@@ -149,8 +149,8 @@ class TestFormatHandoffResult(unittest.TestCase):
 # ======================================================================
 
 
-@patch("hook_runner.audit_decision")
-@patch("hook_runner.load_local_agent_config", return_value=_DEFAULT_AGENT_CONFIG)
+@patch("privacy_router.hook_runner.audit_decision")
+@patch("privacy_router.hook_runner.load_local_agent_config", return_value=_DEFAULT_AGENT_CONFIG)
 class TestHandlePrompt(unittest.TestCase):
     def test_empty_prompt(self, _cfg, _audit):
         result = handle_prompt({"prompt": ""})
@@ -166,12 +166,12 @@ class TestHandlePrompt(unittest.TestCase):
         decision = call_args[0][1]
         self.assertEqual(decision.matched_policy, "prompt_explicit_allow")
 
-    @patch("hook_runner.scan_text", return_value=_clean_scan())
+    @patch("privacy_router.hook_runner.scan_text", return_value=_clean_scan())
     def test_clean_prompt_allowed(self, _scan, _cfg, _audit):
         result = handle_prompt({"prompt": "Summarize the plan."})
         self.assertEqual(result, {})
 
-    @patch("hook_runner.scan_text", return_value=_low_risk_scan())
+    @patch("privacy_router.hook_runner.scan_text", return_value=_low_risk_scan())
     def test_low_risk_auto_redact(self, _scan, _cfg, _audit):
         result = handle_prompt({"prompt": "Email john@example.com"})
         self.assertIn("hookSpecificOutput", result)
@@ -179,27 +179,27 @@ class TestHandlePrompt(unittest.TestCase):
         self.assertIn("[PRIVATE_EMAIL]", submit)
         self.assertNotIn("john@example.com", submit)
 
-    @patch("hook_runner.scan_text", return_value=_high_risk_scan())
+    @patch("privacy_router.hook_runner.scan_text", return_value=_high_risk_scan())
     def test_high_risk_no_prefix_choice_block(self, _scan, _cfg, _audit):
         result = handle_prompt({"prompt": "The secret is abc123"})
         self.assertFalse(result.get("continue", True))
         self.assertEqual(result["stopReason"], CHOICE_BLOCK_MSG)
 
-    @patch("hook_runner._store_pending_prompt")
-    @patch("hook_runner.scan_text", return_value=_high_risk_scan())
+    @patch("privacy_router.hook_runner._store_pending_prompt")
+    @patch("privacy_router.hook_runner.scan_text", return_value=_high_risk_scan())
     def test_high_risk_no_prefix_stores_pending_prompt(self, _scan, _store, _cfg, _audit):
         handle_prompt({"prompt": "The secret is abc123"})
         _store.assert_called_once_with("The secret is abc123")
 
-    @patch("hook_runner.scan_text", return_value=_low_risk_scan())
+    @patch("privacy_router.hook_runner.scan_text", return_value=_low_risk_scan())
     def test_redact_prefix_low_risk_force_redact(self, _scan, _cfg, _audit):
         result = handle_prompt({"prompt": "[redact] Email john@example.com"})
         self.assertIn("hookSpecificOutput", result)
         submit = result["hookSpecificOutput"]["additionalContext"]
         self.assertIn("[PRIVATE_EMAIL]", submit)
 
-    @patch("hook_runner.route_handoff", return_value="Summary: Agent handled it.")
-    @patch("hook_runner.scan_text", return_value=_high_risk_scan())
+    @patch("privacy_router.hook_runner.route_handoff", return_value="Summary: Agent handled it.")
+    @patch("privacy_router.hook_runner.scan_text", return_value=_high_risk_scan())
     def test_redact_prefix_high_risk_upgrades_to_handoff(self, _scan, _route, _cfg, _audit):
         """FR-017: [redact] on high-risk content upgrades to handoff."""
         result = handle_prompt({"prompt": "[redact] The secret is abc123"})
@@ -208,8 +208,8 @@ class TestHandlePrompt(unittest.TestCase):
         self.assertIn("[LOCAL AGENT RESULT]", submit)
         _route.assert_called_once()
 
-    @patch("hook_runner.route_handoff", return_value="Summary: Done locally.")
-    @patch("hook_runner.scan_text", return_value=_low_risk_scan())
+    @patch("privacy_router.hook_runner.route_handoff", return_value="Summary: Done locally.")
+    @patch("privacy_router.hook_runner.scan_text", return_value=_low_risk_scan())
     def test_handoff_prefix_executes_handoff(self, _scan, _route, _cfg, _audit):
         result = handle_prompt({"prompt": "[handoff] Email john@example.com"})
         self.assertIn("hookSpecificOutput", result)
@@ -217,8 +217,8 @@ class TestHandlePrompt(unittest.TestCase):
         self.assertIn("[LOCAL AGENT RESULT]", submit)
         _route.assert_called_once()
 
-    @patch("hook_runner.route_handoff", return_value="Summary: Done locally.")
-    @patch("hook_runner.scan_text", return_value=_clean_scan())
+    @patch("privacy_router.hook_runner.route_handoff", return_value="Summary: Done locally.")
+    @patch("privacy_router.hook_runner.scan_text", return_value=_clean_scan())
     def test_handoff_prefix_executes_even_for_clean_prompt(self, _scan, _route, _cfg, _audit):
         result = handle_prompt({"prompt": "[handoff] Summarize the plan."})
         self.assertIn("hookSpecificOutput", result)
@@ -226,39 +226,39 @@ class TestHandlePrompt(unittest.TestCase):
         self.assertIn("[LOCAL AGENT RESULT]", submit)
         _route.assert_called_once()
 
-    @patch("hook_runner.route_handoff", side_effect=RuntimeError("agent down"))
-    @patch("hook_runner.scan_text", return_value=_low_risk_scan())
+    @patch("privacy_router.hook_runner.route_handoff", side_effect=RuntimeError("agent down"))
+    @patch("privacy_router.hook_runner.scan_text", return_value=_low_risk_scan())
     def test_handoff_failure_blocks(self, _scan, _route, _cfg, _audit):
         result = handle_prompt({"prompt": "[handoff] Email john@example.com"})
         self.assertFalse(result.get("continue", True))
         self.assertEqual(result["stopReason"], HANDOFF_FAILED_MSG)
 
-    @patch("hook_runner._load_pending_prompt", return_value="account number: 634922034")
+    @patch("privacy_router.hook_runner._load_pending_prompt", return_value="account number: 634922034")
     def test_bare_allow_reuses_pending_prompt(self, _pending, _cfg, _audit):
         result = handle_prompt({"prompt": "allow"})
         self.assertIn("hookSpecificOutput", result)
         self.assertEqual(result["hookSpecificOutput"]["additionalContext"], "account number: 634922034")
 
-    @patch("hook_runner._load_pending_prompt", return_value="Email john@example.com")
-    @patch("hook_runner.scan_text", return_value=_low_risk_scan())
+    @patch("privacy_router.hook_runner._load_pending_prompt", return_value="Email john@example.com")
+    @patch("privacy_router.hook_runner.scan_text", return_value=_low_risk_scan())
     def test_bare_redact_reuses_pending_prompt(self, _scan, _pending, _cfg, _audit):
         result = handle_prompt({"prompt": "redact"})
         self.assertIn("hookSpecificOutput", result)
         self.assertIn("[PRIVATE_EMAIL]", result["hookSpecificOutput"]["additionalContext"])
 
-    @patch("hook_runner.scan_text", side_effect=Exception("unreachable"))
+    @patch("privacy_router.hook_runner.scan_text", side_effect=Exception("unreachable"))
     def test_degraded_blocks(self, _scan, _cfg, _audit):
         result = handle_prompt({"prompt": "Email john@example.com"})
         self.assertFalse(result.get("continue", True))
         self.assertEqual(result["stopReason"], DEGRADED_PROMPT_MSG)
 
-    @patch("hook_runner.scan_text", side_effect=Exception("connection error"))
+    @patch("privacy_router.hook_runner.scan_text", side_effect=Exception("connection error"))
     def test_scan_error_blocks(self, _scan, _cfg, _audit):
         result = handle_prompt({"prompt": "Email john@example.com"})
         self.assertFalse(result.get("continue", True))
         self.assertEqual(result["stopReason"], DEGRADED_PROMPT_MSG)
 
-    @patch("hook_runner.should_skip_prompt_scan", return_value=True)
+    @patch("privacy_router.hook_runner.should_skip_prompt_scan", return_value=True)
     def test_resume_prompt_skipped(self, _skip, _cfg, _audit):
         result = handle_prompt({"prompt": "resume session abc123-def456"})
         self.assertEqual(result, {})
@@ -269,13 +269,13 @@ class TestHandlePrompt(unittest.TestCase):
 # ======================================================================
 
 
-@patch("hook_runner.audit_decision")
+@patch("privacy_router.hook_runner.audit_decision")
 class TestHandleToolOutput(unittest.TestCase):
     def test_empty_content(self, _audit):
         result = handle_tool_output({"tool_name": "cat", "tool_response": ""})
         self.assertEqual(result, {})
 
-    @patch("hook_runner.scan_text", return_value=_clean_scan())
+    @patch("privacy_router.hook_runner.scan_text", return_value=_clean_scan())
     def test_clean_output_allowed(self, _scan, _audit):
         result = handle_tool_output({
             "tool_name": "cat readme.md",
@@ -283,7 +283,7 @@ class TestHandleToolOutput(unittest.TestCase):
         })
         self.assertEqual(result, {})
 
-    @patch("hook_runner.scan_text", return_value=_low_risk_scan())
+    @patch("privacy_router.hook_runner.scan_text", return_value=_low_risk_scan())
     def test_pii_in_output_redacted(self, _scan, _audit):
         result = handle_tool_output({
             "tool_name": "python -m pytest tests/",
@@ -294,8 +294,8 @@ class TestHandleToolOutput(unittest.TestCase):
         self.assertIn("PRIVACY FILTER", ctx)
         self.assertIn("[PRIVATE_EMAIL]", ctx)
 
-    @patch("hook_runner.route_handoff", return_value="Summary: Handled.")
-    @patch("hook_runner.scan_text", return_value=_high_risk_scan())
+    @patch("privacy_router.hook_runner.route_handoff", return_value="Summary: Handled.")
+    @patch("privacy_router.hook_runner.scan_text", return_value=_high_risk_scan())
     def test_high_risk_output_handoff(self, _scan, _route, _audit):
         result = handle_tool_output({
             "tool_name": "echo test",
@@ -305,7 +305,7 @@ class TestHandleToolOutput(unittest.TestCase):
         self.assertIn("routed to the local private agent", result["stopReason"])
         _route.assert_called_once()
 
-    @patch("hook_runner.scan_text", side_effect=Exception("unreachable"))
+    @patch("privacy_router.hook_runner.scan_text", side_effect=Exception("unreachable"))
     def test_degraded_warns_default_command(self, _scan, _audit):
         """Degraded mode is fail-open: returns warning context, not a stop."""
         result = handle_tool_output({
@@ -315,7 +315,7 @@ class TestHandleToolOutput(unittest.TestCase):
         self.assertIn("hookSpecificOutput", result)
         self.assertIn("DEGRADED", result["hookSpecificOutput"]["additionalContext"])
 
-    @patch("hook_runner.scan_text", side_effect=Exception("unreachable"))
+    @patch("privacy_router.hook_runner.scan_text", side_effect=Exception("unreachable"))
     def test_degraded_allows_verification_command(self, _scan, _audit):
         """Verification commands in degraded mode also get warning."""
         result = handle_tool_output({
@@ -326,14 +326,14 @@ class TestHandleToolOutput(unittest.TestCase):
 
     def test_dict_tool_response_content_key(self, _audit):
         """Extracts content from dict tool_response."""
-        with patch("hook_runner.scan_text", return_value=_clean_scan()):
+        with patch("privacy_router.hook_runner.scan_text", return_value=_clean_scan()):
             result = handle_tool_output({
                 "tool_name": "some_tool",
                 "tool_response": {"content": "sample output"},
             })
         self.assertEqual(result, {})
 
-    @patch("hook_runner.scan_text", side_effect=Exception("timeout"))
+    @patch("privacy_router.hook_runner.scan_text", side_effect=Exception("timeout"))
     def test_scan_error_warns_default(self, _scan, _audit):
         """Scan failure is fail-open: returns warning context, not a stop."""
         result = handle_tool_output({
@@ -349,8 +349,8 @@ class TestHandleToolOutput(unittest.TestCase):
 # ======================================================================
 
 
-@patch("hook_runner.audit_decision")
-@patch("hook_runner.load_local_agent_config", return_value=_DEFAULT_AGENT_CONFIG)
+@patch("privacy_router.hook_runner.audit_decision")
+@patch("privacy_router.hook_runner.load_local_agent_config", return_value=_DEFAULT_AGENT_CONFIG)
 class TestHandlePreBash(unittest.TestCase):
     def test_empty_command(self, _cfg, _audit):
         result = handle_pre_bash({"tool_input": {"command": ""}})
@@ -364,8 +364,8 @@ class TestHandlePreBash(unittest.TestCase):
         result = handle_pre_bash({"tool_input": {"command": "openclaw doctor"}})
         self.assertEqual(result, {})
 
-    @patch("hook_runner.route_handoff", return_value="Summary: Found secrets.")
-    @patch("hook_runner.scan_text", return_value=_clean_scan())
+    @patch("privacy_router.hook_runner.route_handoff", return_value="Summary: Found secrets.")
+    @patch("privacy_router.hook_runner.scan_text", return_value=_clean_scan())
     def test_secret_search_intercepted(self, _scan, _route, _cfg, _audit):
         result = handle_pre_bash({
             "tool_input": {"command": "rg secret /home/jack/project"},
@@ -374,14 +374,14 @@ class TestHandlePreBash(unittest.TestCase):
         self.assertIn("[LOCAL EXEC]", result["stopReason"])
         _route.assert_called_once()
 
-    @patch("hook_runner.scan_text", return_value=_clean_scan())
+    @patch("privacy_router.hook_runner.scan_text", return_value=_clean_scan())
     def test_normal_command_no_pii_passes(self, _scan, _cfg, _audit):
         result = handle_pre_bash({
             "tool_input": {"command": "ls -la"},
         })
         self.assertEqual(result, {})
 
-    @patch("hook_runner.scan_text", side_effect=Exception("unreachable"))
+    @patch("privacy_router.hook_runner.scan_text", side_effect=Exception("unreachable"))
     def test_degraded_structural_match_blocks(self, _scan, _cfg, _audit):
         result = handle_pre_bash({
             "tool_input": {"command": "grep -r password /etc/"},
@@ -389,15 +389,15 @@ class TestHandlePreBash(unittest.TestCase):
         self.assertFalse(result.get("continue", True))
         self.assertEqual(result["stopReason"], PRE_BASH_DEGRADED_MSG)
 
-    @patch("hook_runner.scan_text", side_effect=Exception("unreachable"))
+    @patch("privacy_router.hook_runner.scan_text", side_effect=Exception("unreachable"))
     def test_degraded_no_structural_match_passes(self, _scan, _cfg, _audit):
         result = handle_pre_bash({
             "tool_input": {"command": "ls -la"},
         })
         self.assertEqual(result, {})
 
-    @patch("hook_runner.route_handoff", side_effect=RuntimeError("agent down"))
-    @patch("hook_runner.scan_text", return_value=_clean_scan())
+    @patch("privacy_router.hook_runner.route_handoff", side_effect=RuntimeError("agent down"))
+    @patch("privacy_router.hook_runner.scan_text", return_value=_clean_scan())
     def test_agent_failure_blocks(self, _scan, _route, _cfg, _audit):
         result = handle_pre_bash({
             "tool_input": {"command": "rg secret /home/jack/project"},
@@ -405,23 +405,23 @@ class TestHandlePreBash(unittest.TestCase):
         self.assertFalse(result.get("continue", True))
         self.assertEqual(result["stopReason"], HANDOFF_FAILED_MSG)
 
-    @patch("hook_runner.scan_text", return_value=_low_risk_scan())
+    @patch("privacy_router.hook_runner.scan_text", return_value=_low_risk_scan())
     def test_bounded_read_with_pii_intercepted(self, _scan, _cfg, _audit):
         """Bounded read + scan.changed triggers intercept."""
-        with patch("hook_runner.route_to_local_agent", return_value="Summary: OK."):
+        with patch("privacy_router.hook_runner.route_handoff", return_value="Summary: OK."):
             result = handle_pre_bash({
                 "tool_input": {"command": "cat /untrusted/path/file.txt"},
             })
         self.assertFalse(result.get("continue", True))
-        self.assertIn("[LOCAL EXEC]", result["stopReason"])
+        self.assertIn("[LOCAL AGENT RESULT]", result["stopReason"])
 
     def test_string_tool_input(self, _cfg, _audit):
         """tool_input can be a plain string."""
-        with patch("hook_runner.scan_text", return_value=_clean_scan()):
+        with patch("privacy_router.hook_runner.scan_text", return_value=_clean_scan()):
             result = handle_pre_bash({"tool_input": "ls -la"})
         self.assertEqual(result, {})
 
-    @patch("hook_runner.scan_text", side_effect=Exception("timeout"))
+    @patch("privacy_router.hook_runner.scan_text", side_effect=Exception("timeout"))
     def test_scan_error_structural_match_blocks(self, _scan, _cfg, _audit):
         result = handle_pre_bash({
             "tool_input": {"command": "curl http://example.com/secret"},
@@ -429,7 +429,7 @@ class TestHandlePreBash(unittest.TestCase):
         self.assertFalse(result.get("continue", True))
         self.assertEqual(result["stopReason"], PRE_BASH_DEGRADED_MSG)
 
-    @patch("hook_runner.scan_text", side_effect=Exception("timeout"))
+    @patch("privacy_router.hook_runner.scan_text", side_effect=Exception("timeout"))
     def test_scan_error_no_structural_match_passes(self, _scan, _cfg, _audit):
         result = handle_pre_bash({
             "tool_input": {"command": "ls -la"},

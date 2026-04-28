@@ -64,7 +64,7 @@ Description=Privacy Filter Service
 After=network.target
 
 [Service]
-ExecStart=$VENV/bin/uvicorn main:app --host 127.0.0.1 --port 8005
+ExecStart=$VENV/bin/uvicorn privacy_router.main:app --host 127.0.0.1 --port 8005
 WorkingDirectory=$INSTALL_DIR
 Restart=on-failure
 
@@ -84,7 +84,7 @@ cat <<EOF
 Done. Next steps:
   1. Review docs/installation.md for host-specific setup.
   2. Start the server:
-     $VENV/bin/uvicorn main:app --host 127.0.0.1 --port 8005
+     $VENV/bin/uvicorn privacy_router.main:app --host 127.0.0.1 --port 8005
   3. Configure your host using files under install/.
   4. pf is available at:
      $BIN/pf

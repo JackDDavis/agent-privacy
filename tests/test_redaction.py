@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import patch
 
-import main
+from privacy_router import main
 
 
 class FilterRedactionTests(unittest.TestCase):

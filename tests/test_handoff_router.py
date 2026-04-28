@@ -1,4 +1,4 @@
-"""Unit tests for handoff_router.py — all backends stubbed, no live services."""
+"""Unit tests for privacy_router.handoff_router.py — all backends stubbed, no live services."""
 import json
 import sys
 import tempfile
@@ -8,13 +8,13 @@ from unittest.mock import MagicMock, call, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from hook_models import (
+from privacy_router.hook_models import (
     DirectInferenceConfig,
     HandoffRequest,
     HandoffRoute,
     RiskLevel,
 )
-from handoff_router import (
+from privacy_router.handoff_router import (
     classify_handoff_task,
     load_direct_inference_config,
     route_handoff,
@@ -31,7 +31,7 @@ def _req(source="file_content", command="cat notes.txt", content="Jane Doe email
 
 
 def _decision(matched_policy="bounded_source_inspection", risk_level=RiskLevel.MEDIUM):
-    from hook_models import HookAction, PolicyDecisionResponse
+    from privacy_router.hook_models import HookAction, PolicyDecisionResponse
     return PolicyDecisionResponse(
         action=HookAction.HANDOFF,
         matched_policy=matched_policy,
@@ -141,14 +141,14 @@ class TestRouteToDirectInference(unittest.TestCase):
         return mock
 
     def test_happy_path_returns_content_string(self):
-        with patch("handoff_router.requests.post") as mock_post:
+        with patch("privacy_router.handoff_router.requests.post") as mock_post:
             mock_post.return_value = self._mock_ok_response("Summary: Names withheld.")
             result = route_to_direct_inference(self._config(), _req())
         self.assertEqual(result, "Summary: Names withheld.")
 
     def test_happy_path_request_body_contains_think_false(self):
         """FR-010: think: false MUST be present in the request body."""
-        with patch("handoff_router.requests.post") as mock_post:
+        with patch("privacy_router.handoff_router.requests.post") as mock_post:
             mock_post.return_value = self._mock_ok_response()
             route_to_direct_inference(self._config(), _req())
         _, kwargs = mock_post.call_args
@@ -164,26 +164,26 @@ class TestRouteToDirectInference(unittest.TestCase):
 
     def test_http_500_raises_runtime_error(self):
         import requests as req_lib
-        with patch("handoff_router.requests.post") as mock_post:
+        with patch("privacy_router.handoff_router.requests.post") as mock_post:
             mock_post.return_value.raise_for_status.side_effect = req_lib.HTTPError("500")
             with self.assertRaises(RuntimeError):
                 route_to_direct_inference(self._config(), _req())
 
     def test_timeout_raises_runtime_error(self):
         import requests as req_lib
-        with patch("handoff_router.requests.post", side_effect=req_lib.Timeout("timed out")):
+        with patch("privacy_router.handoff_router.requests.post", side_effect=req_lib.Timeout("timed out")):
             with self.assertRaises(RuntimeError):
                 route_to_direct_inference(self._config(), _req())
 
     def test_empty_content_raises_runtime_error(self):
-        with patch("handoff_router.requests.post") as mock_post:
+        with patch("privacy_router.handoff_router.requests.post") as mock_post:
             mock_post.return_value = self._mock_ok_response("")
             with self.assertRaises(RuntimeError):
                 route_to_direct_inference(self._config(), _req())
 
     def test_malformed_json_raises_runtime_error(self):
         import requests as req_lib
-        with patch("handoff_router.requests.post") as mock_post:
+        with patch("privacy_router.handoff_router.requests.post") as mock_post:
             mock_post.return_value.raise_for_status = MagicMock()
             mock_post.return_value.json.side_effect = ValueError("No JSON")
             with self.assertRaises(RuntimeError):
@@ -200,8 +200,8 @@ class TestRouteHandoffDirect(unittest.TestCase):
         req = _req(source="file_content", command="cat notes.txt")
         dec = _decision(matched_policy="bounded_source_inspection", risk_level=RiskLevel.MEDIUM)
 
-        with patch("handoff_router.route_to_direct_inference", return_value="Summary: ok.") as mock_direct, \
-             patch("handoff_router.load_direct_inference_config") as mock_cfg:
+        with patch("privacy_router.handoff_router.route_to_direct_inference", return_value="Summary: ok.") as mock_direct, \
+             patch("privacy_router.handoff_router.load_direct_inference_config") as mock_cfg:
             mock_cfg.return_value = DirectInferenceConfig(base_url="http://fake:11434")
             result = route_handoff(req, dec)
 
@@ -212,9 +212,9 @@ class TestRouteHandoffDirect(unittest.TestCase):
         req = _req(source="file_content", command="cat notes.txt")
         dec = _decision(matched_policy="bounded_source_inspection", risk_level=RiskLevel.MEDIUM)
 
-        with patch("handoff_router.route_to_direct_inference", return_value="Summary: ok."), \
-             patch("handoff_router.load_direct_inference_config") as mock_cfg, \
-             patch("handoff_router.route_to_local_agent") as mock_openclaw:
+        with patch("privacy_router.handoff_router.route_to_direct_inference", return_value="Summary: ok."), \
+             patch("privacy_router.handoff_router.load_direct_inference_config") as mock_cfg, \
+             patch("privacy_router.handoff_router.route_to_local_agent") as mock_openclaw:
             mock_cfg.return_value = DirectInferenceConfig(base_url="http://fake:11434")
             route_handoff(req, dec)
 
@@ -231,8 +231,8 @@ class TestRouteHandoffOpenClaw(unittest.TestCase):
         req = _req(source="bash_command", command="cat ~/.ssh/config")
         dec = _decision(matched_policy="bounded_source_inspection", risk_level=RiskLevel.MEDIUM)
 
-        with patch("handoff_router.route_to_local_agent", return_value="Summary: done.") as mock_agent, \
-             patch("handoff_router.route_to_direct_inference") as mock_direct:
+        with patch("privacy_router.handoff_router.route_to_local_agent", return_value="Summary: done.") as mock_agent, \
+             patch("privacy_router.handoff_router.route_to_direct_inference") as mock_direct:
             result = route_handoff(req, dec)
 
         mock_agent.assert_called_once()
@@ -250,8 +250,8 @@ class TestRouteHandoffErrorPropagation(unittest.TestCase):
         req = _req(source="file_content", command="cat notes.txt")
         dec = _decision(matched_policy="bounded_source_inspection", risk_level=RiskLevel.MEDIUM)
 
-        with patch("handoff_router.route_to_direct_inference", side_effect=RuntimeError("ollama down")), \
-             patch("handoff_router.load_direct_inference_config") as mock_cfg:
+        with patch("privacy_router.handoff_router.route_to_direct_inference", side_effect=RuntimeError("ollama down")), \
+             patch("privacy_router.handoff_router.load_direct_inference_config") as mock_cfg:
             mock_cfg.return_value = DirectInferenceConfig(base_url="http://fake:11434")
             with self.assertRaises(RuntimeError):
                 route_handoff(req, dec)
@@ -260,7 +260,7 @@ class TestRouteHandoffErrorPropagation(unittest.TestCase):
         req = _req(source="bash_command", command="cat ~/.ssh/config")
         dec = _decision(matched_policy="bounded_source_inspection", risk_level=RiskLevel.MEDIUM)
 
-        with patch("handoff_router.route_to_local_agent", side_effect=RuntimeError("openclaw down")):
+        with patch("privacy_router.handoff_router.route_to_local_agent", side_effect=RuntimeError("openclaw down")):
             with self.assertRaises(RuntimeError):
                 route_handoff(req, dec)
 
@@ -272,7 +272,7 @@ class TestRouteHandoffErrorPropagation(unittest.TestCase):
 class TestLoadDirectInferenceConfig(unittest.TestCase):
 
     def test_missing_config_file_raises_runtime_error(self):
-        with patch("handoff_router.CONFIG_PATH", Path("/nonexistent/path/direct_inference.json")):
+        with patch("privacy_router.handoff_router.CONFIG_PATH", Path("/nonexistent/path/direct_inference.json")):
             with self.assertRaises(RuntimeError) as ctx:
                 load_direct_inference_config()
         self.assertIn("direct_inference.json", str(ctx.exception))
@@ -283,7 +283,7 @@ class TestLoadDirectInferenceConfig(unittest.TestCase):
             json.dump(data, f)
             tmp_path = Path(f.name)
         try:
-            with patch("handoff_router.CONFIG_PATH", tmp_path):
+            with patch("privacy_router.handoff_router.CONFIG_PATH", tmp_path):
                 with self.assertRaises(RuntimeError) as ctx:
                     load_direct_inference_config()
             self.assertIn("base_url", str(ctx.exception))
@@ -296,7 +296,7 @@ class TestLoadDirectInferenceConfig(unittest.TestCase):
             json.dump(data, f)
             tmp_path = Path(f.name)
         try:
-            with patch("handoff_router.CONFIG_PATH", tmp_path):
+            with patch("privacy_router.handoff_router.CONFIG_PATH", tmp_path):
                 with self.assertRaises(RuntimeError) as ctx:
                     load_direct_inference_config()
             self.assertIn("base_url", str(ctx.exception))
@@ -309,7 +309,7 @@ class TestLoadDirectInferenceConfig(unittest.TestCase):
             json.dump(data, f)
             tmp_path = Path(f.name)
         try:
-            with patch("handoff_router.CONFIG_PATH", tmp_path):
+            with patch("privacy_router.handoff_router.CONFIG_PATH", tmp_path):
                 config = load_direct_inference_config()
             self.assertEqual(config.base_url, "http://192.168.1.10:11434")
             self.assertEqual(config.model, "llama3.1:8b")

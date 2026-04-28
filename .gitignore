@@ -5,3 +5,6 @@ __pycache__/
 .claude/
 .specify/
 *.bak
+CLAUDE.md
+docs/archive/
+specs/

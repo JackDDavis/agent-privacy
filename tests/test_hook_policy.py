@@ -3,7 +3,7 @@ import subprocess
 import unittest
 from unittest.mock import MagicMock, patch, mock_open
 
-from hook_models import (
+from privacy_router.hook_models import (
     HandoffRequest,
     HookAction,
     LocalAgentConfig,
@@ -11,8 +11,8 @@ from hook_models import (
     RiskLevel,
     SpanLike,
 )
-import hook_policy
-from hook_policy import (
+from privacy_router import hook_policy
+from privacy_router.hook_policy import (
     OPENCLAW_DEFAULT,
     FilterScanResult,
     classify_bash_filter_failure,
@@ -214,7 +214,7 @@ class HookPolicyTests(unittest.TestCase):
     def test_unchanged_unknown_output_is_allowed(self):
         decision = classify_bash_policy(
             command="git status --short",
-            content=" M main.py",
+            content=" M privacy_router/main.py",
             scan=self.make_scan(),
         )
         self.assertEqual(decision.action, HookAction.ALLOW)
@@ -307,7 +307,7 @@ class HookPolicyTests(unittest.TestCase):
             reason="test reason",
         )
 
-    @patch("hook_policy.subprocess.run")
+    @patch("privacy_router.hook_policy.subprocess.run")
     def test_route_to_local_agent_success(self, mock_run):
         mock_run.return_value = MagicMock(
             returncode=0,
@@ -322,8 +322,8 @@ class HookPolicyTests(unittest.TestCase):
         self.assertIn("--timeout", cmd)
         self.assertEqual(mock_run.call_args.kwargs["timeout"], 135)
 
-    @patch("hook_policy.fcntl.flock")
-    @patch("hook_policy.subprocess.run")
+    @patch("privacy_router.hook_policy.fcntl.flock")
+    @patch("privacy_router.hook_policy.subprocess.run")
     def test_route_to_local_agent_openclaw_uses_lock(self, mock_run, mock_flock):
         mock_run.return_value = MagicMock(
             returncode=0,
@@ -334,7 +334,7 @@ class HookPolicyTests(unittest.TestCase):
         self.assertEqual(result, "Agent reply")
         mock_flock.assert_called()
 
-    @patch("hook_policy.subprocess.run")
+    @patch("privacy_router.hook_policy.subprocess.run")
     def test_route_to_local_agent_nonzero_exit_raises(self, mock_run):
         mock_run.return_value = MagicMock(
             returncode=1, stdout="", stderr="command not found"
@@ -344,7 +344,7 @@ class HookPolicyTests(unittest.TestCase):
         # No retry — called only once
         self.assertEqual(mock_run.call_count, 1)
 
-    @patch("hook_policy.subprocess.run")
+    @patch("privacy_router.hook_policy.subprocess.run")
     def test_route_to_local_agent_empty_then_success(self, mock_run):
         mock_run.side_effect = [
             MagicMock(returncode=0, stdout="", stderr=""),
@@ -358,20 +358,20 @@ class HookPolicyTests(unittest.TestCase):
         self.assertEqual(result, "Retry OK")
         self.assertEqual(mock_run.call_count, 2)
 
-    @patch("hook_policy.subprocess.run")
+    @patch("privacy_router.hook_policy.subprocess.run")
     def test_route_to_local_agent_empty_twice_raises(self, mock_run):
         mock_run.return_value = MagicMock(returncode=0, stdout="", stderr="")
         with self.assertRaises(RuntimeError):
             route_to_local_agent(OPENCLAW_DEFAULT, self._make_request())
         self.assertEqual(mock_run.call_count, 2)
 
-    @patch("hook_policy.subprocess.run")
+    @patch("privacy_router.hook_policy.subprocess.run")
     def test_route_to_local_agent_timeout_raises(self, mock_run):
         mock_run.side_effect = subprocess.TimeoutExpired(cmd="test", timeout=45)
         with self.assertRaises(RuntimeError):
             route_to_local_agent(OPENCLAW_DEFAULT, self._make_request())
 
-    @patch("hook_policy.subprocess.run")
+    @patch("privacy_router.hook_policy.subprocess.run")
     def test_route_to_local_agent_custom_non_openclaw_command_uses_config_timeout(self, mock_run):
         mock_run.return_value = MagicMock(returncode=0, stdout="plain output", stderr="")
         cfg = LocalAgentConfig(command=["my-agent", "run"], message_flag="-m", use_json=False, timeout=60)
@@ -382,8 +382,8 @@ class HookPolicyTests(unittest.TestCase):
         self.assertNotIn("--timeout", cmd)
         self.assertEqual(mock_run.call_args.kwargs["timeout"], 60)
 
-    @patch("hook_policy.fcntl.flock")
-    @patch("hook_policy.subprocess.run")
+    @patch("privacy_router.hook_policy.fcntl.flock")
+    @patch("privacy_router.hook_policy.subprocess.run")
     def test_route_to_local_agent_custom_non_openclaw_command_skips_lock(self, mock_run, mock_flock):
         mock_run.return_value = MagicMock(returncode=0, stdout="plain output", stderr="")
         cfg = LocalAgentConfig(command=["my-agent", "run"], message_flag="-m", use_json=False, timeout=60)
@@ -419,14 +419,14 @@ class HookPolicyTests(unittest.TestCase):
     # load_local_agent_config
     # ------------------------------------------------------------------
 
-    @patch("hook_policy.AGENT_CONFIG_PATH")
+    @patch("privacy_router.hook_policy.AGENT_CONFIG_PATH")
     def test_load_config_file_absent(self, mock_path):
         mock_path.read_text.side_effect = FileNotFoundError
         config = load_local_agent_config()
         self.assertEqual(config.timeout, 120)
         self.assertEqual(config.command, OPENCLAW_DEFAULT.command)
 
-    @patch("hook_policy.AGENT_CONFIG_PATH")
+    @patch("privacy_router.hook_policy.AGENT_CONFIG_PATH")
     def test_load_config_valid_json(self, mock_path):
         mock_path.read_text.return_value = json.dumps(
             {
@@ -441,7 +441,7 @@ class HookPolicyTests(unittest.TestCase):
         self.assertEqual(config.timeout, 60)
         self.assertFalse(config.use_json)
 
-    @patch("hook_policy.AGENT_CONFIG_PATH")
+    @patch("privacy_router.hook_policy.AGENT_CONFIG_PATH")
     def test_load_config_malformed_json(self, mock_path):
         mock_path.read_text.return_value = "not valid json {{"
         config = load_local_agent_config()
@@ -462,7 +462,7 @@ class HookPolicyTests(unittest.TestCase):
 
     def test_format_prompt_handoff_message_does_not_echo_result(self):
         with patch(
-            "hook_policy.route_to_openclaw",
+            "privacy_router.hook_policy.route_to_openclaw",
             return_value="Sensitive summary that should not be echoed",
         ):
             result = hook_policy.format_prompt_handoff_message()

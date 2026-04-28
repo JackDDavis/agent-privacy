@@ -34,11 +34,12 @@ Use **DIRECT only** when you want the fast path without OpenClaw. Use **OPENCLAW
 
 | Path | Purpose |
 | --- | --- |
-| `main.py` | Local filter service |
-| `hook_policy.py` | Policy classification, audit logging, OpenClaw routing |
-| `handoff_router.py` | Route selection and DIRECT backend dispatch |
-| `hook_runner.py` | Host-facing hook entry point |
-| `hook_models.py` | Shared models and config types |
+| `privacy_router/` | Core implementation package |
+| `privacy_router/main.py` | Local filter service |
+| `privacy_router/hook_policy.py` | Policy classification, audit logging, OpenClaw routing |
+| `privacy_router/handoff_router.py` | Route selection and DIRECT backend dispatch |
+| `privacy_router/hook_runner.py` | Host-facing hook entry point |
+| `privacy_router/hook_models.py` | Shared models and config types |
 | `hooks/` | Executable host hook wrappers |
 | `install/` | Install-ready host configs and config examples |
 | `docs/` | Public documentation |
@@ -49,7 +50,7 @@ Use **DIRECT only** when you want the fast path without OpenClaw. Use **OPENCLAW
 ```bash
 cd <repo-root>
 bash install.sh
-.venv/bin/uvicorn main:app --host 127.0.0.1 --port 8005
+.venv/bin/uvicorn privacy_router.main:app --host 127.0.0.1 --port 8005
 ```
 
 Run tests:

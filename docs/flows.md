@@ -18,7 +18,7 @@ flowchart TD
     Policy --> Handoff[Handoff]
     Policy --> Block[Block]
 
-    Handoff --> Router[handoff_router.py]
+    Handoff --> Router[privacy_router/handoff_router.py]
     Router --> Direct[DIRECT backend]
     Router --> OpenClaw[OPENCLAW backend]
 ```
@@ -38,7 +38,7 @@ flowchart TD
     B -->|allow prefix| J[Forward original prompt without prefix]
     G --> K[Store blocked prompt briefly]
     K --> L[Bare allow/redact/handoff reuses stored prompt]
-    H --> M[handoff_router.py selects backend]
+    H --> M[privacy_router/handoff_router.py selects backend]
 ```
 
 ### Clean prompt
@@ -122,7 +122,7 @@ flowchart TD
     E --> F{Policy result}
     F -->|Allow| G[Continue]
     F -->|Redact| H[Return redacted output]
-    F -->|Handoff| I[Route through handoff_router.py]
+    F -->|Handoff| I[Route through privacy_router/handoff_router.py]
     F -->|Block| J[Stop or degrade based on category]
 ```
 
@@ -149,7 +149,7 @@ flowchart TD
     B --> C{Risky pattern?}
     C -->|No| D[Allow command]
     C -->|Yes| E[Create bash_command handoff]
-    E --> F[handoff_router.py selects OPENCLAW]
+    E --> F[privacy_router/handoff_router.py selects OPENCLAW]
 ```
 
 1. A structural check runs before command execution.
@@ -163,9 +163,9 @@ This protects against risky command patterns even before the normal output-routi
 ```mermaid
 sequenceDiagram
     participant Host as Host hook
-    participant Runner as hook_runner.py
-    participant Policy as hook_policy.py
-    participant Router as handoff_router.py
+    participant Runner as privacy_router/hook_runner.py
+    participant Policy as privacy_router/hook_policy.py
+    participant Router as privacy_router/handoff_router.py
     participant Direct as DIRECT backend
     participant OC as OpenClaw
 
@@ -185,10 +185,10 @@ sequenceDiagram
 ```
 
 1. Policy decides that full raw content must stay on the trusted private path.
-2. `handoff_router.py` selects `DIRECT` or `OPENCLAW`.
+2. `privacy_router/handoff_router.py` selects `DIRECT` or `OPENCLAW`.
 3. The selected backend processes the raw content.
 4. The result is reshaped into a minimal safe result.
-5. `hook_runner.py` formats that result as `[LOCAL AGENT RESULT]` for the downstream agent.
+5. `privacy_router/hook_runner.py` formats that result as `[LOCAL AGENT RESULT]` for the downstream agent.
 
 ## Degraded-mode flow
 

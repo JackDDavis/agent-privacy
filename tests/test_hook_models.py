@@ -1,7 +1,7 @@
 import json
 import unittest
 
-from hook_models import (
+from privacy_router.hook_models import (
     AuditEntry,
     FilterScanResponse,
     HandoffRequest,
