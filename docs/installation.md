@@ -15,7 +15,7 @@ You can run with either backend alone, or with both enabled.
   - an Ollama-compatible endpoint for DIRECT routing
   - OpenClaw installed locally for OPENCLAW routing
 
-## 1. Install the local service
+## 1. Run the installer
 
 From the repo root:
 
@@ -23,13 +23,35 @@ From the repo root:
 bash install.sh
 ```
 
+By default this installs:
+
+- the Python environment
+- the `pf` CLI link
+- backend config examples for DIRECT and OPENCLAW
+- Claude Code and Codex host configs when those target files do not already exist
+
+Optional flags:
+
+```bash
+bash install.sh --service
+bash install.sh --host claude --backend direct
+bash install.sh --host codex --backend openclaw
+bash install.sh --host all --backend both --force-host-config
+```
+
+Behavior notes:
+
+- if a host config file does **not** already exist, the installer writes it directly
+- if a host config file **does** exist, the installer writes a rendered candidate under `~/.config/privacy-filter/generated/`
+- use `--force-host-config` to back up and replace an existing host config file
+
 Optional user service install:
 
 ```bash
 bash install.sh --service
 ```
 
-That script creates `.venv/`, installs dependencies, and links `pf` into `~/.local/bin/`.
+That script creates `.venv/`, installs dependencies, links `pf` into `~/.local/bin/`, stages backend configs, and installs or renders host integration files.
 
 ## 2. Choose your backend pairing
 
@@ -70,7 +92,7 @@ Files:
 - executable wrappers: `hooks/claude/`
 - config template: `install/claude/settings.json`
 
-Use the template as the basis for your Claude Code hook configuration, then replace `<repo>` with your absolute repo path.
+The installer renders the template with your absolute repo path. If `~/.claude/settings.json` does not already exist, it installs it directly. Otherwise it writes a rendered candidate to `~/.config/privacy-filter/generated/claude-settings.json`.
 
 ### Codex
 
@@ -79,7 +101,7 @@ Files:
 - executable wrappers: `hooks/codex/`
 - config template: `install/codex/hooks.json`
 
-Use the template as the basis for your Codex hook configuration, then replace `<repo>` with your absolute repo path.
+The installer renders the template with your absolute repo path. If `~/.codex/hooks.json` does not already exist, it installs it directly. Otherwise it writes a rendered candidate to `~/.config/privacy-filter/generated/codex-hooks.json`.
 
 ## 4. Start the filter service
 
