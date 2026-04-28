@@ -5,11 +5,12 @@ from __future__ import annotations
 import json
 import re
 import sys
+import time
+from pathlib import Path
 from typing import Any
 
-from hook_models import HookAction, HandoffRequest, MinimalSafeResult, PolicyDecisionResponse, RiskLevel
-from hook_policy import (
-    ensure_server,
+from .hook_models import HookAction, HandoffRequest, MinimalSafeResult, PolicyDecisionResponse, RiskLevel
+from .hook_policy import (
     scan_text,
     should_skip_prompt_scan,
     classify_prompt_policy,
@@ -25,34 +26,43 @@ from hook_policy import (
     load_local_agent_config,
     audit_decision,
 )
+from .handoff_router import classify_handoff_task, route_handoff
 
 # ---------------------------------------------------------------------------
 # Constants
 # ---------------------------------------------------------------------------
 
-_PREFIX_RE = re.compile(r"^\[(allow|redact|handoff)\]\s*", re.IGNORECASE)
+# Bracketed [prefix] form or bare word only (bare-word supports retry-after-block UX).
+_BRACKETED_PREFIX_RE = re.compile(r"^\[(allow|redact|handoff)\]\s*", re.IGNORECASE)
+_BARE_PREFIX_RE = re.compile(r"^(allow|redact|handoff)\s*$", re.IGNORECASE)
 
 DEGRADED_PROMPT_MSG = (
     "[PRIVACY FILTER DEGRADED] The privacy filter service is unreachable.\n"
     "Restart it with:\n"
-    "  cd /home/jack/privacy-filter && .venv/bin/uvicorn main:app --host 127.0.0.1 --port 8005"
+    "  cd <privacy-router-dir> && .venv/bin/uvicorn privacy_router.main:app --host 127.0.0.1 --port 8005"
 )
+
+# Fail-open: when service is unreachable, allow through with a warning
+# instead of blocking the agent entirely (spec FR-016 degraded mode)
+DEGRADED_WARN_MSG = "PRIVACY FILTER DEGRADED: service unreachable — output not scanned for PII."
 
 DEGRADED_BASH_MSG = DEGRADED_PROMPT_MSG
 
 CHOICE_BLOCK_MSG = (
     "[PII GUARD] Sensitive content detected.\n\n"
-    "Options:\n"
-    "  [allow]   -- send your original prompt unchanged\n"
-    "  [redact]  -- send with PII replaced (recommended)\n"
-    "  [handoff] -- route to local private agent\n\n"
-    "Re-submit your prompt with one of these prefixes."
+    "Options — re-type your prompt with a prefix:\n"
+    "  [allow] <your prompt>   -- send unchanged\n"
+    "  [redact] <your prompt>  -- send with PII replaced\n"
+    "  [handoff] <your prompt> -- route to local private agent\n\n"
+    "Example: [redact] account number: 634922034"
 )
 
 HANDOFF_FAILED_MSG = (
     "[HANDOFF FAILED] The local agent could not process this content. "
     "The original content has been blocked for safety."
 )
+PENDING_PROMPT_PATH = Path("/tmp/privacy-pending-prompt.json")
+PENDING_PROMPT_TTL_SECONDS = 300
 
 PRE_BASH_DEGRADED_MSG = (
     "[PRE-BASH DEGRADED] The privacy filter is unavailable. "
@@ -66,10 +76,42 @@ PRE_BASH_DEGRADED_MSG = (
 
 def _detect_prefix(prompt: str) -> tuple[str | None, str]:
     """Return (prefix_action, stripped_prompt). prefix_action is 'allow'/'redact'/'handoff' or None."""
-    match = _PREFIX_RE.match(prompt)
+    match = _BRACKETED_PREFIX_RE.match(prompt)
     if match:
         return match.group(1).lower(), prompt[match.end():]
+    match = _BARE_PREFIX_RE.match(prompt)
+    if match:
+        return match.group(1).lower(), ""
     return None, prompt
+
+
+def _store_pending_prompt(prompt: str) -> None:
+    payload = {"prompt": prompt, "timestamp": time.time()}
+    PENDING_PROMPT_PATH.write_text(json.dumps(payload), encoding="utf-8")
+
+
+def _clear_pending_prompt() -> None:
+    try:
+        PENDING_PROMPT_PATH.unlink()
+    except FileNotFoundError:
+        pass
+
+
+def _load_pending_prompt() -> str | None:
+    try:
+        payload = json.loads(PENDING_PROMPT_PATH.read_text(encoding="utf-8"))
+    except (FileNotFoundError, json.JSONDecodeError):
+        return None
+
+    timestamp = payload.get("timestamp")
+    prompt = payload.get("prompt")
+    if not isinstance(timestamp, (int, float)) or not isinstance(prompt, str):
+        _clear_pending_prompt()
+        return None
+    if time.time() - timestamp > PENDING_PROMPT_TTL_SECONDS:
+        _clear_pending_prompt()
+        return None
+    return prompt
 
 
 def _format_handoff_result(result: MinimalSafeResult) -> str:
@@ -88,23 +130,28 @@ def _format_handoff_result(result: MinimalSafeResult) -> str:
 
 
 def _execute_handoff(stripped: str, decision, agent_config) -> dict:
-    """Execute handoff to local agent and return hook response."""
+    """Execute handoff via the router and return hook response."""
     request = HandoffRequest(
         source="prompt", command="", content=stripped, reason=decision.reason,
     )
+    # Determine route and audit BEFORE backend call (FR-014).
+    route = classify_handoff_task(
+        request.source, request.command, decision.matched_policy, decision.risk_level
+    )
+    audit_decision("prompt", decision, metadata={"handoff_route": route.value})
     try:
-        raw = route_to_local_agent(agent_config, request)
+        raw = route_handoff(request, decision)
         result = shape_return_payload(raw)
         decision.handoff_result = result
-        audit_decision("prompt", decision)
+        _clear_pending_prompt()
         return {
             "hookSpecificOutput": {
                 "hookEventName": "UserPromptSubmit",
-                "userPromptSubmitResult": _format_handoff_result(result),
+                "additionalContext": _format_handoff_result(result),
             }
         }
     except RuntimeError:
-        audit_decision("prompt", decision, metadata={"handoff_failed": True})
+        audit_decision("prompt", decision, metadata={"handoff_failed": True, "handoff_route": route.value})
         return {"continue": False, "stopReason": HANDOFF_FAILED_MSG}
 
 
@@ -116,74 +163,76 @@ def handle_prompt(payload: dict) -> dict:
 
     prefix, stripped = _detect_prefix(prompt)
 
-    # [allow] prefix -> pass through (user explicitly chose allow)
+    if prefix and not stripped.strip():
+        pending_prompt = _load_pending_prompt()
+        if pending_prompt:
+            stripped = pending_prompt
+        else:
+            msg = "[PII GUARD] Please include your prompt after the prefix.\n\nExample: [" + prefix + "] account number: 634922034"
+            return {"continue": False, "stopReason": msg}
+    elif prefix is None:
+        _clear_pending_prompt()
+
     if prefix == "allow":
         audit_decision("prompt", PolicyDecisionResponse(
             action=HookAction.ALLOW,
             matched_policy="prompt_explicit_allow",
             reason="User explicitly allowed prompt with [allow] prefix.",
         ))
-        return {}
-
-    # Ensure filter service
-    if not ensure_server():
-        decision = classify_prompt_filter_failure(stripped)
-        audit_decision("prompt", decision)
-        return {"continue": False, "stopReason": DEGRADED_PROMPT_MSG}
-
-    # Skip scan for resume-type prompts
-    if should_skip_prompt_scan(stripped):
-        return {}
-
-    # Scan
-    try:
-        scan = scan_text(stripped)
-    except Exception:
-        decision = classify_prompt_filter_failure(stripped)
-        audit_decision("prompt", decision)
-        return {"continue": False, "stopReason": DEGRADED_PROMPT_MSG}
-
-    # Classify
-    decision = classify_prompt_policy(stripped, scan)
-    agent_config = load_local_agent_config()
-
-    if decision.action == HookAction.ALLOW:
-        audit_decision("prompt", decision)
-        return {}
-
-    # Handle [handoff] prefix -- always handoff regardless of decision
-    if prefix == "handoff":
-        return _execute_handoff(stripped, decision, agent_config)
-
-    # Handle [redact] prefix
-    if prefix == "redact":
-        if decision.action == HookAction.HANDOFF:
-            # FR-017: [redact] on high-risk upgrades to handoff
-            decision.matched_policy = "prompt_redact_upgraded_to_handoff"
-            return _execute_handoff(stripped, decision, agent_config)
-        else:
-            # Force redact
-            audit_decision("prompt", decision)
-            return {
-                "hookSpecificOutput": {
-                    "hookEventName": "UserPromptSubmit",
-                    "userPromptSubmitResult": decision.redacted_output or scan.redacted,
-                }
-            }
-
-    # No prefix -- route based on decision
-    if decision.action == HookAction.REDACT:
-        audit_decision("prompt", decision)
+        _clear_pending_prompt()
         return {
             "hookSpecificOutput": {
                 "hookEventName": "UserPromptSubmit",
-                "userPromptSubmitResult": decision.redacted_output or scan.redacted,
+                "additionalContext": stripped,
+            }
+        }
+
+    if should_skip_prompt_scan(stripped):
+        return {}
+
+    try:
+        scan = scan_text(stripped)
+    except Exception:
+        audit_decision("prompt_degraded", classify_prompt_filter_failure(stripped))
+        return {"continue": False, "stopReason": DEGRADED_PROMPT_MSG}
+
+    decision = classify_prompt_policy(stripped, scan)
+    agent_config = load_local_agent_config()
+
+    if prefix == "handoff":
+        return _execute_handoff(stripped, decision, agent_config)
+
+    if decision.action == HookAction.ALLOW:
+        audit_decision("prompt", decision)
+        _clear_pending_prompt()
+        return {}
+
+    if prefix == "redact":
+        if decision.action == HookAction.HANDOFF:
+            decision.matched_policy = "prompt_redact_upgraded_to_handoff"
+            return _execute_handoff(stripped, decision, agent_config)
+        audit_decision("prompt", decision)
+        _clear_pending_prompt()
+        return {
+            "hookSpecificOutput": {
+                "hookEventName": "UserPromptSubmit",
+                "additionalContext": decision.redacted_output or scan.redacted,
+            }
+        }
+
+    if decision.action == HookAction.REDACT:
+        audit_decision("prompt", decision)
+        _clear_pending_prompt()
+        return {
+            "hookSpecificOutput": {
+                "hookEventName": "UserPromptSubmit",
+                "additionalContext": decision.redacted_output or scan.redacted,
             }
         }
 
     if decision.action == HookAction.HANDOFF:
-        # High-risk -- show choice block (no auto-handoff without prefix)
         audit_decision("prompt", decision)
+        _store_pending_prompt(stripped)
         return {"continue": False, "stopReason": CHOICE_BLOCK_MSG}
 
     if decision.action == HookAction.BLOCK:
@@ -203,6 +252,26 @@ def handle_tool_output(payload: dict) -> dict:
     tool_name = payload.get("tool_name", "")
     tool_response = payload.get("tool_response", "")
 
+    # Extract command from tool_input (Codex passes command here)
+    tool_input = payload.get("tool_input", {})
+    command = ""
+    if isinstance(tool_input, dict):
+        command = tool_input.get("command", "")
+    elif isinstance(tool_input, str):
+        command = tool_input
+
+    # Skip scanning for commands that produce system metadata (ls, git log, etc.)
+    # These contain usernames/dates the NER model misidentifies as PII.
+    if command and _is_metadata_command(command):
+        return {}
+
+    # For native read tools (not bash), the path is in tool_input, not command.
+    # Synthesize a fake "cat <path>" so trusted-path checks in classify_bash_policy fire.
+    if not command and isinstance(tool_input, dict):
+        file_path = tool_input.get("path", "") or tool_input.get("file_path", "")
+        if file_path:
+            command = f"cat {file_path}"
+
     # Extract content from tool_response
     if isinstance(tool_response, dict):
         content = (
@@ -216,29 +285,20 @@ def handle_tool_output(payload: dict) -> dict:
     if not content:
         return {}
 
-    if not ensure_server():
-        decision = classify_bash_filter_failure(tool_name)
-        audit_decision("tool_output", decision, command=tool_name)
-        if decision.action == HookAction.BLOCK:
-            return {"continue": False, "stopReason": DEGRADED_BASH_MSG}
-        return {}
-
     try:
         scan = scan_text(content)
     except Exception:
-        decision = classify_bash_filter_failure(tool_name)
-        audit_decision("tool_output", decision, command=tool_name)
-        if decision.action == HookAction.BLOCK:
-            return {"continue": False, "stopReason": DEGRADED_BASH_MSG}
-        return {}
+        audit_decision("tool_output_degraded", classify_bash_filter_failure(tool_name), command=tool_name)
+        return {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": DEGRADED_WARN_MSG}}
 
-    decision = classify_bash_policy(tool_name, content, scan)
-    audit_decision("tool_output", decision, command=tool_name)
+    decision = classify_bash_policy(command, content, scan)
 
     if decision.action == HookAction.ALLOW:
+        audit_decision("tool_output", decision, command=tool_name)
         return {}
 
     if decision.action == HookAction.REDACT:
+        audit_decision("tool_output", decision, command=tool_name)
         return {
             "hookSpecificOutput": {
                 "hookEventName": "PostToolUse",
@@ -251,15 +311,19 @@ def handle_tool_output(payload: dict) -> dict:
         }
 
     if decision.action == HookAction.HANDOFF:
-        agent_config = load_local_agent_config()
         request = HandoffRequest(
             source="file_content",
             command=tool_name,
             content=content,
             reason=decision.reason,
         )
+        # Determine route and audit BEFORE backend call (FR-014).
+        route = classify_handoff_task(
+            request.source, request.command, decision.matched_policy, decision.risk_level
+        )
+        audit_decision("tool_output", decision, command=tool_name, metadata={"handoff_route": route.value})
         try:
-            raw = route_to_local_agent(agent_config, request)
+            raw = route_handoff(request, decision)
             result = shape_return_payload(raw)
             return {
                 "continue": False,
@@ -295,6 +359,34 @@ def _structural_risky_match(command: str) -> bool:
     return any(p.search(command) for p in _RISKY_COMMAND_PATTERNS)
 
 
+# Commands whose output is system metadata (usernames, file perms, dates)
+# and will produce false-positive PII detections from the NER model.
+_METADATA_SINGLE_CMDS = frozenset({
+    "ls", "ll", "la", "dir", "pwd",
+    "stat", "file", "find", "locate",
+    "ps", "top", "htop", "who", "w", "id",
+    "df", "du", "mount", "lsblk",
+    "systemctl", "journalctl", "service",
+})
+
+_METADATA_TWO_WORD_CMDS = frozenset({
+    ("git", "log"), ("git", "show"), ("git", "diff"), ("git", "blame"),
+    ("git", "status"), ("git", "branch"), ("git", "stash"), ("git", "remote"),
+    ("docker", "ps"), ("docker", "images"), ("docker", "inspect"),
+    ("npm", "ls"), ("pip", "list"), ("pip", "show"),
+})
+
+
+def _is_metadata_command(command: str) -> bool:
+    """Return True if the command produces system metadata output prone to false positives."""
+    tokens = command.strip().split()
+    if not tokens:
+        return False
+    if tokens[0] in _METADATA_SINGLE_CMDS:
+        return True
+    return len(tokens) >= 2 and (tokens[0], tokens[1]) in _METADATA_TWO_WORD_CMDS
+
+
 def handle_pre_bash(payload: dict) -> dict:
     """PreToolUse Bash pipeline -- intercepts risky commands before Claude runs them."""
     command = ""
@@ -315,14 +407,7 @@ def handle_pre_bash(payload: dict) -> dict:
     if is_openclaw_control_command(command):
         return {}
 
-    # Check filter service
-    if not ensure_server():
-        # Degraded mode: structural-only fallback (FR-016)
-        if _structural_risky_match(command):
-            return {"continue": False, "stopReason": PRE_BASH_DEGRADED_MSG}
-        return {}
-
-    # Scan command string
+    # Scan command string — if service is down, fall back to structural check
     try:
         scan = scan_text(command)
     except Exception:
@@ -342,16 +427,24 @@ def handle_pre_bash(payload: dict) -> dict:
     if not intercept:
         return {}
 
-    # Intercept: route to local agent
-    agent_config = load_local_agent_config()
+    # Intercept: route via handoff router (bash_command always → OPENCLAW).
     request = HandoffRequest(
         source="bash_command",
         command=command,
         content=command,
         reason="Pre-execution intercept of potentially risky command.",
     )
+    _intercept_decision = PolicyDecisionResponse(
+        action=HookAction.HANDOFF,
+        matched_policy="bash_command_intercept",
+        reason="Pre-execution intercept of potentially risky command.",
+    )
+    route = classify_handoff_task(
+        request.source, request.command, _intercept_decision.matched_policy, _intercept_decision.risk_level
+    )
+    audit_decision("pre_bash", _intercept_decision, command=command, metadata={"handoff_route": route.value})
     try:
-        raw = route_to_local_agent(agent_config, request)
+        raw = route_handoff(request, _intercept_decision)
         result = shape_return_payload(raw)
         return {
             "continue": False,

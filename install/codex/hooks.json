@@ -1,0 +1,42 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "<repo>/hooks/codex/prompt.py",
+            "timeout": 60,
+            "statusMessage": "Scanning prompt for PII..."
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "^Bash$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "<repo>/hooks/codex/tool_output.py",
+            "timeout": 60,
+            "statusMessage": "Scanning Bash output for PII..."
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "^Bash$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "<repo>/hooks/codex/pre_bash.py",
+            "timeout": 60,
+            "statusMessage": "Scanning command for PII..."
+          }
+        ]
+      }
+    ]
+  }
+}
