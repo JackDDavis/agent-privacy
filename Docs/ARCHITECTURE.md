@@ -13,6 +13,20 @@ Its job is to sit between a main agent workflow and a trusted local-private path
 
 The implementation is intentionally split into a few small layers rather than one large hook script.
 
+## System overview
+
+```mermaid
+flowchart LR
+    Host[Host hook environment] --> Runner[hook_runner.py\nHook adapter]
+    Runner --> Policy[hook_policy.py\nPolicy and routing]
+    Policy --> Filter[main.py\nLocal filter service]
+    Policy -->|handoff| Local[OpenClaw\nLocal-private backend]
+    Filter --> Policy
+    Local --> Policy
+    Policy --> Runner
+    Runner --> Host
+```
+
 ## Layer 1: Local filter service
 
 **File:** `main.py`
@@ -95,6 +109,29 @@ Responsibilities:
 - receive full sensitive content on the trusted local path
 - perform private reasoning or contextual inspection locally
 - return only a minimum safe summary or actionable result needed downstream
+
+## Component responsibilities
+
+```mermaid
+flowchart TD
+    A[main.py] --> A1[Model inference]
+    A --> A2[Typed redaction]
+    A --> A3[Health and filter API]
+
+    B[hook_policy.py] --> B1[Decision logic]
+    B --> B2[Handoff routing]
+    B --> B3[Return shaping]
+
+    C[hook_runner.py] --> C1[Hook payload normalization]
+    C --> C2[User-facing hook responses]
+    C --> C3[Retry UX state]
+
+    D[hooks/] --> D1[Host wiring]
+    D --> D2[Thin shell wrappers]
+
+    E[OpenClaw] --> E1[Private reasoning]
+    E --> E2[Local contextual work]
+```
 
 ## Request path
 
