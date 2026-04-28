@@ -50,8 +50,9 @@ Use **DIRECT only** when you want the fast path without OpenClaw. Use **OPENCLAW
 ```bash
 cd <repo-root>
 bash install.sh
-.venv/bin/uvicorn privacy_router.main:app --host 127.0.0.1 --port 8005
 ```
+
+By default, `install.sh` installs the Python environment, stages backend config files, and installs or renders Claude Code and Codex host configs.
 
 Run tests:
 
