@@ -32,7 +32,9 @@ from .handoff_router import classify_handoff_task, route_handoff
 # Constants
 # ---------------------------------------------------------------------------
 
-_PREFIX_RE = re.compile(r"^(?:\[)?(allow|redact|handoff)(?:\])?\s*", re.IGNORECASE)
+# Bracketed [prefix] form or bare word only (bare-word supports retry-after-block UX).
+_BRACKETED_PREFIX_RE = re.compile(r"^\[(allow|redact|handoff)\]\s*", re.IGNORECASE)
+_BARE_PREFIX_RE = re.compile(r"^(allow|redact|handoff)\s*$", re.IGNORECASE)
 
 DEGRADED_PROMPT_MSG = (
     "[PRIVACY FILTER DEGRADED] The privacy filter service is unreachable.\n"
@@ -74,9 +76,12 @@ PRE_BASH_DEGRADED_MSG = (
 
 def _detect_prefix(prompt: str) -> tuple[str | None, str]:
     """Return (prefix_action, stripped_prompt). prefix_action is 'allow'/'redact'/'handoff' or None."""
-    match = _PREFIX_RE.match(prompt)
+    match = _BRACKETED_PREFIX_RE.match(prompt)
     if match:
         return match.group(1).lower(), prompt[match.end():]
+    match = _BARE_PREFIX_RE.match(prompt)
+    if match:
+        return match.group(1).lower(), ""
     return None, prompt
 
 
@@ -356,24 +361,30 @@ def _structural_risky_match(command: str) -> bool:
 
 # Commands whose output is system metadata (usernames, file perms, dates)
 # and will produce false-positive PII detections from the NER model.
-_METADATA_COMMAND_PREFIXES = (
+_METADATA_SINGLE_CMDS = frozenset({
     "ls", "ll", "la", "dir", "pwd",
     "stat", "file", "find", "locate",
-    "git log", "git show", "git diff", "git blame", "git status",
-    "git branch", "git stash", "git remote",
-    "ps ", "top", "htop", "who", "w ", "id ",
-    "df ", "du ", "mount", "lsblk",
-    "systemctl", "journalctl", "service ",
-    "docker ps", "docker images", "docker inspect",
-    "npm ls", "pip list", "pip show",
-)
+    "ps", "top", "htop", "who", "w", "id",
+    "df", "du", "mount", "lsblk",
+    "systemctl", "journalctl", "service",
+})
 
+_METADATA_TWO_WORD_CMDS = frozenset({
+    ("git", "log"), ("git", "show"), ("git", "diff"), ("git", "blame"),
+    ("git", "status"), ("git", "branch"), ("git", "stash"), ("git", "remote"),
+    ("docker", "ps"), ("docker", "images"), ("docker", "inspect"),
+    ("npm", "ls"), ("pip", "list"), ("pip", "show"),
+})
 
 
 def _is_metadata_command(command: str) -> bool:
     """Return True if the command produces system metadata output prone to false positives."""
-    stripped = command.strip()
-    return any(stripped.startswith(p) or stripped == p.strip() for p in _METADATA_COMMAND_PREFIXES)
+    tokens = command.strip().split()
+    if not tokens:
+        return False
+    if tokens[0] in _METADATA_SINGLE_CMDS:
+        return True
+    return len(tokens) >= 2 and (tokens[0], tokens[1]) in _METADATA_TWO_WORD_CMDS
 
 
 def handle_pre_bash(payload: dict) -> dict:
@@ -423,7 +434,6 @@ def handle_pre_bash(payload: dict) -> dict:
         content=command,
         reason="Pre-execution intercept of potentially risky command.",
     )
-    from .hook_models import HookAction, PolicyDecisionResponse
     _intercept_decision = PolicyDecisionResponse(
         action=HookAction.HANDOFF,
         matched_policy="bash_command_intercept",

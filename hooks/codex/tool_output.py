@@ -5,10 +5,12 @@ Delegates to the shared hook_runner pipeline.
 """
 
 import json
+import os
 import sys
 from pathlib import Path
 
-REPO_DIR = Path(__file__).resolve().parent.parent.parent
+_env_repo_dir = os.environ.get("PRIVACY_ROUTER_DIR")
+REPO_DIR = Path(_env_repo_dir) if _env_repo_dir else Path(__file__).resolve().parent.parent.parent
 if str(REPO_DIR) not in sys.path:
     sys.path.insert(0, str(REPO_DIR))
 
