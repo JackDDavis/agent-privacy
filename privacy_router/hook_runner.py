@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import shlex
 import sys
 import time
 from pathlib import Path
@@ -17,6 +19,7 @@ from .hook_policy import (
     classify_prompt_filter_failure,
     classify_bash_policy,
     classify_bash_filter_failure,
+    classify_crud_operation,
     is_openclaw_control_command,
     _is_verification_command,
     _is_secret_search,
@@ -63,11 +66,6 @@ HANDOFF_FAILED_MSG = (
 )
 PENDING_PROMPT_PATH = Path("/tmp/privacy-pending-prompt.json")
 PENDING_PROMPT_TTL_SECONDS = 300
-
-PRE_BASH_DEGRADED_MSG = (
-    "[PRE-BASH DEGRADED] The privacy filter is unavailable. "
-    "This command has been blocked because it structurally matches a risky pattern."
-)
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -144,12 +142,7 @@ def _execute_handoff(stripped: str, decision, agent_config) -> dict:
         result = shape_return_payload(raw)
         decision.handoff_result = result
         _clear_pending_prompt()
-        return {
-            "hookSpecificOutput": {
-                "hookEventName": "UserPromptSubmit",
-                "additionalContext": _format_handoff_result(result),
-            }
-        }
+        return {"continue": False, "stopReason": _format_handoff_result(result)}
     except RuntimeError:
         audit_decision("prompt", decision, metadata={"handoff_failed": True, "handoff_route": route.value})
         return {"continue": False, "stopReason": HANDOFF_FAILED_MSG}
@@ -266,11 +259,12 @@ def handle_tool_output(payload: dict) -> dict:
         return {}
 
     # For native read tools (not bash), the path is in tool_input, not command.
-    # Synthesize a fake "cat <path>" so trusted-path checks in classify_bash_policy fire.
+    # Synthesize a neutral read command so trusted-path checks still work
+    # without forcing shell-read escalation semantics onto native read tools.
     if not command and isinstance(tool_input, dict):
         file_path = tool_input.get("path", "") or tool_input.get("file_path", "")
         if file_path:
-            command = f"cat {file_path}"
+            command = f"read {file_path}"
 
     # Extract content from tool_response
     if isinstance(tool_response, dict):
@@ -349,7 +343,10 @@ def handle_tool_output(payload: dict) -> dict:
 _RISKY_COMMAND_PATTERNS = [
     re.compile(r"\brg\b.*\b(secrets?|tokens?|passwords?|apikeys?|api_keys?)\b", re.IGNORECASE),
     re.compile(r"\bgrep\b.*\b(secrets?|tokens?|passwords?|apikeys?|api_keys?)\b", re.IGNORECASE),
-    re.compile(r"\bcat\b.*\.(env|pem|key|secret)", re.IGNORECASE),
+    re.compile(
+        r"\bcat\b.*(?:\.(env|pem|key|secret)\b|(?:^|/)(id_rsa|id_dsa|id_ed25519)\b)",
+        re.IGNORECASE,
+    ),
     re.compile(r"\bcurl\b.*\b(secrets?|tokens?|passwords?|apikeys?|api_keys?)\b", re.IGNORECASE),
 ]
 
@@ -364,7 +361,7 @@ def _structural_risky_match(command: str) -> bool:
 _METADATA_SINGLE_CMDS = frozenset({
     "ls", "ll", "la", "dir", "pwd",
     "stat", "file", "find", "locate",
-    "ps", "top", "htop", "who", "w", "id",
+    "ps", "pgrep", "top", "htop", "who", "w", "id",
     "df", "du", "mount", "lsblk",
     "systemctl", "journalctl", "service",
 })
@@ -377,9 +374,30 @@ _METADATA_TWO_WORD_CMDS = frozenset({
 })
 
 
+def _tokenize_command(command: str) -> list[str]:
+    try:
+        return shlex.split(command)
+    except ValueError:
+        return command.strip().split()
+
+
+def _normalized_command_tokens(command: str) -> list[str]:
+    tokens = _tokenize_command(command.strip())
+    wrappers = {
+        item.strip()
+        for item in os.environ.get("PRIVACY_COMMAND_WRAPPERS", "").split(",")
+        if item.strip()
+    }
+    while tokens and tokens[0] in wrappers:
+        tokens = tokens[1:]
+    if len(tokens) >= 3 and tokens[0] in {"bash", "sh"} and tokens[1] in {"-c", "-lc"}:
+        return _normalized_command_tokens(tokens[2])
+    return tokens
+
+
 def _is_metadata_command(command: str) -> bool:
     """Return True if the command produces system metadata output prone to false positives."""
-    tokens = command.strip().split()
+    tokens = _normalized_command_tokens(command)
     if not tokens:
         return False
     if tokens[0] in _METADATA_SINGLE_CMDS:
@@ -387,47 +405,8 @@ def _is_metadata_command(command: str) -> bool:
     return len(tokens) >= 2 and (tokens[0], tokens[1]) in _METADATA_TWO_WORD_CMDS
 
 
-def handle_pre_bash(payload: dict) -> dict:
-    """PreToolUse Bash pipeline -- intercepts risky commands before Claude runs them."""
-    command = ""
-    tool_input = payload.get("tool_input", {})
-    if isinstance(tool_input, dict):
-        command = tool_input.get("command", "")
-    elif isinstance(tool_input, str):
-        command = tool_input
-
-    if not command:
-        return {}
-
-    # Verification commands are always exempt
-    if _is_verification_command(command):
-        return {}
-
-    # OpenClaw control commands are always exempt
-    if is_openclaw_control_command(command):
-        return {}
-
-    # Scan command string — if service is down, fall back to structural check
-    try:
-        scan = scan_text(command)
-    except Exception:
-        if _structural_risky_match(command):
-            return {"continue": False, "stopReason": PRE_BASH_DEGRADED_MSG}
-        return {}
-
-    # Check if command should be intercepted
-    intercept = False
-    if _is_secret_search(command):
-        intercept = True
-    elif scan.changed and _is_bounded_read(command):
-        intercept = True
-    elif scan.changed and _structural_risky_match(command):
-        intercept = True
-
-    if not intercept:
-        return {}
-
-    # Intercept: route via handoff router (bash_command always → OPENCLAW).
+def _intercept_via_handoff(command: str) -> dict:
+    """Route a pre-bash intercept through the handoff router and return a hook response."""
     request = HandoffRequest(
         source="bash_command",
         command=command,
@@ -452,6 +431,59 @@ def handle_pre_bash(payload: dict) -> dict:
         }
     except RuntimeError:
         return {"continue": False, "stopReason": HANDOFF_FAILED_MSG}
+
+
+def handle_pre_bash(payload: dict) -> dict:
+    """PreToolUse Bash pipeline — intercepts risky commands before Claude runs them.
+
+    Guard ordering (cheapest first, HTTP call only when needed):
+    1. Exempt: verification and OpenClaw control commands.
+    2. Intercept: cheap pattern checks that need no NLP scan.
+    3. CRUD gate: skip scan entirely for write/execute commands.
+    4. NLP scan: only reached by read/unknown commands.
+    5. Intercept: bounded reads whose command text itself changed in the scan.
+    """
+    command = ""
+    tool_input = payload.get("tool_input", {})
+    if isinstance(tool_input, dict):
+        command = tool_input.get("command", "")
+    elif isinstance(tool_input, str):
+        command = tool_input
+
+    if not command:
+        return {}
+
+    # --- Step 1: cheap exemptions ---
+    if _is_verification_command(command):
+        return {}
+    if is_openclaw_control_command(command):
+        return {}
+
+    # --- Step 2: cheap intercepts (no HTTP call) ---
+    if _is_secret_search(command):
+        return _intercept_via_handoff(command)
+    if _structural_risky_match(command):
+        return _intercept_via_handoff(command)
+
+    # --- Step 3: CRUD gate ---
+    # Write and execute commands don't expose pre-existing data to Claude via
+    # the command itself.  PostToolUse handles any sensitive output they produce.
+    crud_class = classify_crud_operation(command)
+    if crud_class in ("write", "execute"):
+        return {}
+
+    # --- Step 4: NLP scan (reads and unknowns only) ---
+    try:
+        scan = scan_text(command)
+    except Exception:
+        # Degraded: structural checks already passed above, so safe to allow.
+        return {}
+
+    # --- Step 5: intercept if the command text itself contains PII and reads data ---
+    if scan.changed and _is_bounded_read(command):
+        return _intercept_via_handoff(command)
+
+    return {}
 
 
 # ---------------------------------------------------------------------------

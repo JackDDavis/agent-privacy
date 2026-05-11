@@ -21,6 +21,7 @@ from privacy_router.hook_policy import (
     classify_prompt_policy,
     load_local_agent_config,
     route_to_local_agent,
+    scan_text,
     shape_return_payload,
 )
 
@@ -277,6 +278,42 @@ class HookPolicyTests(unittest.TestCase):
         self.assertTrue(decision.degraded)
         self.assertEqual(decision.risk_level, RiskLevel.HIGH)
         self.assertEqual(decision.matched_policy, "bash_filter_unavailable")
+
+    # ------------------------------------------------------------------
+    # scan_text
+    # ------------------------------------------------------------------
+
+    @patch("privacy_router.hook_policy.ensure_server", return_value=True)
+    @patch("privacy_router.hook_policy.requests.post")
+    def test_scan_text_retries_after_request_failure(self, mock_post, mock_ensure):
+        first_error = hook_policy.requests.ConnectionError("connection refused")
+        success_response = MagicMock()
+        success_response.json.return_value = {
+            "original": "Contact john@example.com",
+            "redacted": "Contact [PRIVATE_EMAIL]",
+            "spans": [],
+            "changed": True,
+            "safe_path_ranges": [],
+            "url_replacements": [],
+        }
+        success_response.raise_for_status.return_value = None
+        mock_post.side_effect = [first_error, success_response]
+
+        result = scan_text("Contact john@example.com")
+
+        self.assertTrue(result.changed)
+        self.assertEqual(mock_post.call_count, 2)
+        mock_ensure.assert_called_once()
+
+    @patch("privacy_router.hook_policy.ensure_server", return_value=False)
+    @patch("privacy_router.hook_policy.requests.post")
+    def test_scan_text_raises_if_recovery_fails(self, mock_post, mock_ensure):
+        mock_post.side_effect = hook_policy.requests.ConnectionError("connection refused")
+
+        with self.assertRaises(hook_policy.requests.ConnectionError):
+            scan_text("Contact john@example.com")
+
+        mock_ensure.assert_called_once()
 
     def test_bash_filter_failure_openclaw_allows(self):
         decision = classify_bash_filter_failure("openclaw doctor")

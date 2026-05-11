@@ -1,5 +1,6 @@
 """Tests for privacy_router.hook_runner.py — the Claude Code hook entry point."""
 import json
+import os
 import sys
 from pathlib import Path
 import unittest
@@ -21,7 +22,6 @@ from privacy_router.hook_runner import (
     DEGRADED_BASH_MSG,
     DEGRADED_PROMPT_MSG,
     HANDOFF_FAILED_MSG,
-    PRE_BASH_DEGRADED_MSG,
     _detect_prefix,
     _format_handoff_result,
     _structural_risky_match,
@@ -203,27 +203,24 @@ class TestHandlePrompt(unittest.TestCase):
     def test_redact_prefix_high_risk_upgrades_to_handoff(self, _scan, _route, _cfg, _audit):
         """FR-017: [redact] on high-risk content upgrades to handoff."""
         result = handle_prompt({"prompt": "[redact] The secret is abc123"})
-        self.assertIn("hookSpecificOutput", result)
-        submit = result["hookSpecificOutput"]["additionalContext"]
-        self.assertIn("[LOCAL AGENT RESULT]", submit)
+        self.assertFalse(result.get("continue", True))
+        self.assertIn("[LOCAL AGENT RESULT]", result["stopReason"])
         _route.assert_called_once()
 
     @patch("privacy_router.hook_runner.route_handoff", return_value="Summary: Done locally.")
     @patch("privacy_router.hook_runner.scan_text", return_value=_low_risk_scan())
     def test_handoff_prefix_executes_handoff(self, _scan, _route, _cfg, _audit):
         result = handle_prompt({"prompt": "[handoff] Email john@example.com"})
-        self.assertIn("hookSpecificOutput", result)
-        submit = result["hookSpecificOutput"]["additionalContext"]
-        self.assertIn("[LOCAL AGENT RESULT]", submit)
+        self.assertFalse(result.get("continue", True))
+        self.assertIn("[LOCAL AGENT RESULT]", result["stopReason"])
         _route.assert_called_once()
 
     @patch("privacy_router.hook_runner.route_handoff", return_value="Summary: Done locally.")
     @patch("privacy_router.hook_runner.scan_text", return_value=_clean_scan())
     def test_handoff_prefix_executes_even_for_clean_prompt(self, _scan, _route, _cfg, _audit):
         result = handle_prompt({"prompt": "[handoff] Summarize the plan."})
-        self.assertIn("hookSpecificOutput", result)
-        submit = result["hookSpecificOutput"]["additionalContext"]
-        self.assertIn("[LOCAL AGENT RESULT]", submit)
+        self.assertFalse(result.get("continue", True))
+        self.assertIn("[LOCAL AGENT RESULT]", result["stopReason"])
         _route.assert_called_once()
 
     @patch("privacy_router.hook_runner.route_handoff", side_effect=RuntimeError("agent down"))
@@ -294,6 +291,27 @@ class TestHandleToolOutput(unittest.TestCase):
         self.assertIn("PRIVACY FILTER", ctx)
         self.assertIn("[PRIVATE_EMAIL]", ctx)
 
+    @patch("privacy_router.hook_runner.scan_text", return_value=_low_risk_scan())
+    def test_native_read_low_risk_output_redacted(self, _scan, _audit):
+        result = handle_tool_output({
+            "tool_name": "Read",
+            "tool_input": {"file_path": "/tmp/contact.txt"},
+            "tool_response": "Email john@example.com",
+        })
+        self.assertIn("hookSpecificOutput", result)
+        ctx = result["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("PRIVACY FILTER", ctx)
+        self.assertIn("[PRIVATE_EMAIL]", ctx)
+
+    @patch("privacy_router.hook_runner.scan_text", return_value=_low_risk_scan())
+    def test_native_read_trusted_path_allowed(self, _scan, _audit):
+        result = handle_tool_output({
+            "tool_name": "Read",
+            "tool_input": {"file_path": str(Path.home() / ".codex" / "skills" / "example-skill.md")},
+            "tool_response": "Email john@example.com",
+        })
+        self.assertEqual(result, {})
+
     @patch("privacy_router.hook_runner.route_handoff", return_value="Summary: Handled.")
     @patch("privacy_router.hook_runner.scan_text", return_value=_high_risk_scan())
     def test_high_risk_output_handoff(self, _scan, _route, _audit):
@@ -360,13 +378,17 @@ class TestHandlePreBash(unittest.TestCase):
         result = handle_pre_bash({"tool_input": {"command": "python -m pytest tests/"}})
         self.assertEqual(result, {})
 
+    def test_verification_command_exempt_with_wrapper(self, _cfg, _audit):
+        with patch.dict(os.environ, {"PRIVACY_COMMAND_WRAPPERS": "rtk"}):
+            result = handle_pre_bash({"tool_input": {"command": "rtk python -m pytest tests/"}})
+        self.assertEqual(result, {})
+
     def test_openclaw_control_exempt(self, _cfg, _audit):
         result = handle_pre_bash({"tool_input": {"command": "openclaw doctor"}})
         self.assertEqual(result, {})
 
     @patch("privacy_router.hook_runner.route_handoff", return_value="Summary: Found secrets.")
-    @patch("privacy_router.hook_runner.scan_text", return_value=_clean_scan())
-    def test_secret_search_intercepted(self, _scan, _route, _cfg, _audit):
+    def test_secret_search_intercepted(self, _route, _cfg, _audit):
         result = handle_pre_bash({
             "tool_input": {"command": "rg secret /home/jack/project"},
         })
@@ -381,13 +403,15 @@ class TestHandlePreBash(unittest.TestCase):
         })
         self.assertEqual(result, {})
 
-    @patch("privacy_router.hook_runner.scan_text", side_effect=Exception("unreachable"))
-    def test_degraded_structural_match_blocks(self, _scan, _cfg, _audit):
+    @patch("privacy_router.hook_runner.route_handoff", return_value="Summary: Found secrets.")
+    def test_degraded_structural_match_intercepted_before_scan(self, _route, _cfg, _audit):
+        """Structural risky match is caught in the cheap-check step — scan never runs."""
         result = handle_pre_bash({
             "tool_input": {"command": "grep -r password /etc/"},
         })
         self.assertFalse(result.get("continue", True))
-        self.assertEqual(result["stopReason"], PRE_BASH_DEGRADED_MSG)
+        self.assertIn("[LOCAL EXEC]", result["stopReason"])
+        _route.assert_called_once()
 
     @patch("privacy_router.hook_runner.scan_text", side_effect=Exception("unreachable"))
     def test_degraded_no_structural_match_passes(self, _scan, _cfg, _audit):
@@ -415,19 +439,30 @@ class TestHandlePreBash(unittest.TestCase):
         self.assertFalse(result.get("continue", True))
         self.assertIn("[LOCAL AGENT RESULT]", result["stopReason"])
 
+    @patch("privacy_router.hook_runner.scan_text", return_value=_clean_scan())
+    def test_structural_risky_read_intercepted_without_scan_change(self, _scan, _cfg, _audit):
+        with patch("privacy_router.hook_runner.route_handoff", return_value="Summary: OK."):
+            result = handle_pre_bash({
+                "tool_input": {"command": "cat ~/.ssh/id_rsa"},
+            })
+        self.assertFalse(result.get("continue", True))
+        self.assertIn("[LOCAL AGENT RESULT]", result["stopReason"])
+
     def test_string_tool_input(self, _cfg, _audit):
         """tool_input can be a plain string."""
         with patch("privacy_router.hook_runner.scan_text", return_value=_clean_scan()):
             result = handle_pre_bash({"tool_input": "ls -la"})
         self.assertEqual(result, {})
 
-    @patch("privacy_router.hook_runner.scan_text", side_effect=Exception("timeout"))
-    def test_scan_error_structural_match_blocks(self, _scan, _cfg, _audit):
+    @patch("privacy_router.hook_runner.route_handoff", return_value="Summary: Found secrets.")
+    def test_scan_error_structural_match_intercepted_before_scan(self, _route, _cfg, _audit):
+        """curl with secret keyword — caught by cheap structural check before scan is attempted."""
         result = handle_pre_bash({
             "tool_input": {"command": "curl http://example.com/secret"},
         })
         self.assertFalse(result.get("continue", True))
-        self.assertEqual(result["stopReason"], PRE_BASH_DEGRADED_MSG)
+        self.assertIn("[LOCAL EXEC]", result["stopReason"])
+        _route.assert_called_once()
 
     @patch("privacy_router.hook_runner.scan_text", side_effect=Exception("timeout"))
     def test_scan_error_no_structural_match_passes(self, _scan, _cfg, _audit):
@@ -435,6 +470,69 @@ class TestHandlePreBash(unittest.TestCase):
             "tool_input": {"command": "ls -la"},
         })
         self.assertEqual(result, {})
+
+    # ------------------------------------------------------------------
+    # CRUD gate: write/execute commands skip scan entirely
+    # ------------------------------------------------------------------
+
+    def test_write_command_skips_scan(self, _cfg, _audit):
+        """mkdir is a write — hook should return {} without ever calling scan_text."""
+        with patch("privacy_router.hook_runner.scan_text") as mock_scan:
+            result = handle_pre_bash({"tool_input": {"command": "mkdir -p /tmp/foo"}})
+        self.assertEqual(result, {})
+        mock_scan.assert_not_called()
+
+    def test_rm_command_skips_scan(self, _cfg, _audit):
+        with patch("privacy_router.hook_runner.scan_text") as mock_scan:
+            result = handle_pre_bash({"tool_input": {"command": "rm -rf /tmp/bar"}})
+        self.assertEqual(result, {})
+        mock_scan.assert_not_called()
+
+    def test_git_commit_skips_scan(self, _cfg, _audit):
+        with patch("privacy_router.hook_runner.scan_text") as mock_scan:
+            result = handle_pre_bash({"tool_input": {"command": "git commit -m 'fix typo'"}})
+        self.assertEqual(result, {})
+        mock_scan.assert_not_called()
+
+    def test_pip_install_skips_scan(self, _cfg, _audit):
+        with patch("privacy_router.hook_runner.scan_text") as mock_scan:
+            result = handle_pre_bash({"tool_input": {"command": "pip install requests"}})
+        self.assertEqual(result, {})
+        mock_scan.assert_not_called()
+
+    def test_npm_install_skips_scan(self, _cfg, _audit):
+        with patch("privacy_router.hook_runner.scan_text") as mock_scan:
+            result = handle_pre_bash({"tool_input": {"command": "npm install"}})
+        self.assertEqual(result, {})
+        mock_scan.assert_not_called()
+
+    @patch("privacy_router.hook_runner.scan_text", return_value=_clean_scan())
+    def test_read_command_reaches_scan(self, mock_scan, _cfg, _audit):
+        """cat is a read — scan_text must be called."""
+        result = handle_pre_bash({"tool_input": {"command": "cat /tmp/some_file.txt"}})
+        self.assertEqual(result, {})
+        mock_scan.assert_called_once()
+
+    @patch("privacy_router.hook_runner.scan_text", return_value=_clean_scan())
+    def test_grep_clean_reaches_scan_and_passes(self, mock_scan, _cfg, _audit):
+        """grep (not a secret search) is a read — reaches scan, passes if clean."""
+        result = handle_pre_bash({"tool_input": {"command": "grep TODO /home/jack/project/main.py"}})
+        self.assertEqual(result, {})
+        mock_scan.assert_called_once()
+
+    @patch("privacy_router.hook_runner.scan_text", return_value=_clean_scan())
+    def test_sed_without_i_reaches_scan(self, mock_scan, _cfg, _audit):
+        """sed without -i is a read — reaches scan."""
+        result = handle_pre_bash({"tool_input": {"command": "sed 's/foo/bar/' file.txt"}})
+        self.assertEqual(result, {})
+        mock_scan.assert_called_once()
+
+    def test_sed_with_i_skips_scan(self, _cfg, _audit):
+        """sed -i is an in-place write — skips scan."""
+        with patch("privacy_router.hook_runner.scan_text") as mock_scan:
+            result = handle_pre_bash({"tool_input": {"command": "sed -i 's/foo/bar/' file.txt"}})
+        self.assertEqual(result, {})
+        mock_scan.assert_not_called()
 
 
 # ======================================================================
@@ -445,6 +543,10 @@ class TestHandlePreBash(unittest.TestCase):
 class TestIsMetadataCommand(unittest.TestCase):
     def test_ls_is_metadata(self):
         self.assertTrue(_is_metadata_command("ls -la /foo"))
+
+    def test_rtk_ls_is_metadata_when_configured(self):
+        with patch.dict(os.environ, {"PRIVACY_COMMAND_WRAPPERS": "rtk"}):
+            self.assertTrue(_is_metadata_command("rtk ls -la /foo"))
 
     def test_git_log_is_metadata(self):
         self.assertTrue(_is_metadata_command("git log --oneline"))
@@ -472,6 +574,9 @@ class TestStructuralRiskyMatch(unittest.TestCase):
     def test_cat_env_matches(self):
         self.assertTrue(_structural_risky_match("cat /app/.env"))
 
+    def test_cat_ssh_private_key_matches(self):
+        self.assertTrue(_structural_risky_match("cat ~/.ssh/id_rsa"))
+
     def test_curl_token_matches(self):
         self.assertTrue(_structural_risky_match("curl http://example.com?token=x"))
 
@@ -480,6 +585,136 @@ class TestStructuralRiskyMatch(unittest.TestCase):
 
     def test_cat_readme_does_not_match(self):
         self.assertFalse(_structural_risky_match("cat README.md"))
+
+
+# ======================================================================
+# classify_crud_operation tests
+# ======================================================================
+
+
+class TestClassifyCrudOperation(unittest.TestCase):
+    """Unit tests for classify_crud_operation in hook_policy."""
+
+    def setUp(self):
+        from privacy_router.hook_policy import classify_crud_operation
+        self.classify = classify_crud_operation
+
+    # --- read ---
+
+    def test_cat_is_read(self):
+        self.assertEqual(self.classify("cat /tmp/file.txt"), "read")
+
+    def test_head_is_read(self):
+        self.assertEqual(self.classify("head -n 20 file.txt"), "read")
+
+    def test_tail_is_read(self):
+        self.assertEqual(self.classify("tail -f /var/log/syslog"), "read")
+
+    def test_grep_is_read(self):
+        self.assertEqual(self.classify("grep TODO main.py"), "read")
+
+    def test_rg_is_read(self):
+        self.assertEqual(self.classify("rg FIXME src/"), "read")
+
+    def test_awk_is_read(self):
+        self.assertEqual(self.classify("awk '{print $1}' file.txt"), "read")
+
+    def test_jq_is_read(self):
+        self.assertEqual(self.classify("jq '.name' data.json"), "read")
+
+    def test_diff_is_read(self):
+        self.assertEqual(self.classify("diff a.txt b.txt"), "read")
+
+    def test_wc_is_read(self):
+        self.assertEqual(self.classify("wc -l file.txt"), "read")
+
+    def test_cut_is_read(self):
+        self.assertEqual(self.classify("cut -d, -f1 data.csv"), "read")
+
+    def test_sort_is_read(self):
+        self.assertEqual(self.classify("sort names.txt"), "read")
+
+    def test_uniq_is_read(self):
+        self.assertEqual(self.classify("uniq -c data.txt"), "read")
+
+    def test_sed_no_i_is_read(self):
+        self.assertEqual(self.classify("sed 's/foo/bar/' file.txt"), "read")
+
+    def test_rtk_wrapped_cat_is_read(self):
+        with patch.dict(os.environ, {"PRIVACY_COMMAND_WRAPPERS": "rtk"}):
+            self.assertEqual(self.classify("rtk cat /tmp/file.txt"), "read")
+
+    # --- write ---
+
+    def test_mkdir_is_write(self):
+        self.assertEqual(self.classify("mkdir -p /tmp/foo"), "write")
+
+    def test_rm_is_write(self):
+        self.assertEqual(self.classify("rm -rf /tmp/bar"), "write")
+
+    def test_rmdir_is_write(self):
+        self.assertEqual(self.classify("rmdir /tmp/empty"), "write")
+
+    def test_touch_is_write(self):
+        self.assertEqual(self.classify("touch newfile.txt"), "write")
+
+    def test_mv_is_write(self):
+        self.assertEqual(self.classify("mv old.txt new.txt"), "write")
+
+    def test_cp_is_write(self):
+        self.assertEqual(self.classify("cp src.txt dst.txt"), "write")
+
+    def test_chmod_is_write(self):
+        self.assertEqual(self.classify("chmod 644 file.txt"), "write")
+
+    def test_chown_is_write(self):
+        self.assertEqual(self.classify("chown jack:jack file.txt"), "write")
+
+    def test_echo_is_write(self):
+        self.assertEqual(self.classify("echo 'hello' > output.txt"), "write")
+
+    def test_git_commit_is_write(self):
+        self.assertEqual(self.classify("git commit -m 'fix'"), "write")
+
+    def test_git_push_is_write(self):
+        self.assertEqual(self.classify("git push origin main"), "write")
+
+    def test_git_add_is_write(self):
+        self.assertEqual(self.classify("git add ."), "write")
+
+    def test_pip_install_is_write(self):
+        self.assertEqual(self.classify("pip install requests"), "write")
+
+    def test_npm_install_is_write(self):
+        self.assertEqual(self.classify("npm install"), "write")
+
+    def test_sed_with_i_is_write(self):
+        self.assertEqual(self.classify("sed -i 's/foo/bar/' file.txt"), "write")
+
+    def test_sed_with_i_inline_is_write(self):
+        self.assertEqual(self.classify("sed -i'' 's/foo/bar/' file.txt"), "write")
+
+    # --- execute ---
+
+    def test_python_script_is_execute(self):
+        self.assertEqual(self.classify("python script.py"), "execute")
+
+    def test_pytest_is_execute(self):
+        self.assertEqual(self.classify("pytest tests/"), "execute")
+
+    def test_node_is_execute(self):
+        self.assertEqual(self.classify("node app.js"), "execute")
+
+    # --- unknown (conservative) ---
+
+    def test_unknown_command_is_unknown(self):
+        self.assertEqual(self.classify("zoxide query foo"), "unknown")
+
+    def test_empty_command_is_unknown(self):
+        self.assertEqual(self.classify(""), "unknown")
+
+    def test_only_whitespace_is_unknown(self):
+        self.assertEqual(self.classify("   "), "unknown")
 
 
 if __name__ == "__main__":
