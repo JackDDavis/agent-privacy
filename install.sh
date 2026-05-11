@@ -6,6 +6,8 @@ VENV="$INSTALL_DIR/.venv"
 BIN="$HOME/.local/bin"
 CONFIG_DIR="$HOME/.config/privacy-filter"
 GENERATED_DIR="$CONFIG_DIR/generated"
+SYSTEMD_USER_DIR="$HOME/.config/systemd/user"
+SERVICE_FILE="$SYSTEMD_USER_DIR/privacy-filter.service"
 
 SERVICE=false
 FORCE_HOST_CONFIG=false
@@ -46,6 +48,24 @@ install_backend_config() {
 render_template() {
     local template_file="$1"
     sed "s#<repo>#$INSTALL_DIR#g" "$template_file"
+}
+
+write_service_file() {
+    mkdir -p "$SYSTEMD_USER_DIR"
+    cat > "$SERVICE_FILE" <<EOF
+[Unit]
+Description=Privacy Filter Service
+After=network.target
+
+[Service]
+ExecStart=$VENV/bin/uvicorn privacy_router.main:app --host 127.0.0.1 --port 8005
+WorkingDirectory=$INSTALL_DIR
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target
+EOF
 }
 
 install_host_config() {
@@ -204,21 +224,7 @@ esac
 
 if $SERVICE; then
     if command -v systemctl >/dev/null 2>&1; then
-        SERVICE_FILE="$HOME/.config/systemd/user/privacy-filter.service"
-        mkdir -p "$(dirname "$SERVICE_FILE")"
-        cat > "$SERVICE_FILE" <<EOF
-[Unit]
-Description=Privacy Filter Service
-After=network.target
-
-[Service]
-ExecStart=$VENV/bin/uvicorn privacy_router.main:app --host 127.0.0.1 --port 8005
-WorkingDirectory=$INSTALL_DIR
-Restart=on-failure
-
-[Install]
-WantedBy=default.target
-EOF
+        write_service_file
         systemctl --user daemon-reload
         systemctl --user enable --now privacy-filter
         echo "==> Service installed and started (systemctl --user status privacy-filter)"
