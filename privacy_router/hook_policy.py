@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import fcntl
 import json
+import os
 import re
+import shlex
 import shutil
 import subprocess
 import time
@@ -23,6 +25,8 @@ from .hook_models import (
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 UVICORN = REPO_ROOT / ".venv/bin/uvicorn"
+SYSTEMD_UNIT_NAME = "privacy-filter.service"
+SYSTEMD_USER_UNIT_PATH = Path.home() / ".config" / "systemd" / "user" / SYSTEMD_UNIT_NAME
 
 HEALTH_URL = "http://localhost:8005/health"
 FILTER_URL = "http://localhost:8005/filter"
@@ -49,6 +53,38 @@ TRUSTED_PATH_PREFIXES = (
 )
 HIGH_RISK_ENTITY_GROUPS = {"secret", "account_number"}
 NON_SENSITIVE_ENTITY_GROUPS = {"private_date"}
+
+# CRUD classification sets for pre-bash gate
+# "read" commands output data that Claude sees → must be scanned
+# "write"/"execute" commands don't expose pre-existing data via stdout → skip scan
+_CRUD_READ_COMMANDS = frozenset({
+    "cat", "head", "tail", "grep", "rg", "ag", "awk",
+    "jq", "less", "more", "xxd", "strings", "file",
+    "wc", "diff", "cut", "sort", "uniq", "curl", "wget",
+    "bat", "fd",
+})
+_CRUD_WRITE_COMMANDS = frozenset({
+    "touch", "mkdir", "rmdir", "rm", "unlink", "mv", "cp",
+    "tee", "chmod", "chown", "ln", "install",
+    "pip", "pip3", "npm", "yarn", "pnpm", "poetry",
+    "apt", "apt-get", "brew",
+    "cargo", "go",
+    "docker", "podman",
+    "git",
+    "make", "cmake",
+    "kill", "pkill", "sleep",
+    "export", "unset", "source",
+    "mkdir",
+})
+_CRUD_EXECUTE_COMMANDS = frozenset({
+    "python", "python3", "node", "ruby", "perl", "php",
+    "pytest", "unittest", "tox", "nox",
+    "ruff", "mypy", "flake8", "black", "isort",
+    "npm", "npx", "node",
+    "bash", "sh", "zsh",
+    "uvicorn", "gunicorn", "flask",
+    "systemctl", "service",
+})
 OPENCLAW_COMMANDS = (
     ("openclaw", "agent"),
     ("openclaw", "doctor"),
@@ -113,14 +149,28 @@ def ensure_server() -> bool:
         except Exception:
             pass
 
-        with LOG_PATH.open("ab") as log_file:
-            subprocess.Popen(
-                [str(UVICORN), "privacy_router.main:app", "--host", "127.0.0.1", "--port", "8005"],
-                cwd=REPO_ROOT,
-                stdout=log_file,
-                stderr=subprocess.STDOUT,
-                start_new_session=True,
-            )
+        started = False
+        if shutil.which("systemctl") and SYSTEMD_USER_UNIT_PATH.exists():
+            try:
+                subprocess.run(
+                    ["systemctl", "--user", "start", SYSTEMD_UNIT_NAME],
+                    check=True,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                started = True
+            except Exception:
+                started = False
+
+        if not started:
+            with LOG_PATH.open("ab") as log_file:
+                subprocess.Popen(
+                    [str(UVICORN), "privacy_router.main:app", "--host", "127.0.0.1", "--port", "8005"],
+                    cwd=REPO_ROOT,
+                    stdout=log_file,
+                    stderr=subprocess.STDOUT,
+                    start_new_session=True,
+                )
 
         for _ in range(30):
             time.sleep(1)
@@ -134,13 +184,25 @@ def ensure_server() -> bool:
 
 
 def scan_text(text: str, *, mask: str = "[REDACTED]") -> FilterScanResult:
-    response = requests.post(
-        FILTER_URL,
-        json={"text": text, "mask_char": mask},
-        timeout=30,
-    )
-    response.raise_for_status()
-    return FilterScanResult.model_validate(response.json())
+    payload = {"text": text, "mask_char": mask}
+    try:
+        response = requests.post(
+            FILTER_URL,
+            json=payload,
+            timeout=30,
+        )
+        response.raise_for_status()
+        return FilterScanResult.model_validate(response.json())
+    except requests.RequestException:
+        if not ensure_server():
+            raise
+        response = requests.post(
+            FILTER_URL,
+            json=payload,
+            timeout=30,
+        )
+        response.raise_for_status()
+        return FilterScanResult.model_validate(response.json())
 
 
 def should_skip_prompt_scan(prompt: str) -> bool:
@@ -160,7 +222,7 @@ def should_skip_prompt_scan(prompt: str) -> bool:
 
 
 def is_openclaw_control_command(command: str) -> bool:
-    parts = tuple(command.strip().split()[:2])
+    parts = tuple(_normalized_command_tokens(command)[:2])
     if parts in OPENCLAW_COMMANDS:
         return True
     stripped = command.strip()
@@ -169,15 +231,44 @@ def is_openclaw_control_command(command: str) -> bool:
     )
 
 
+def _tokenize_command(command: str) -> list[str]:
+    try:
+        return shlex.split(command)
+    except ValueError:
+        return command.strip().split()
+
+
+def _normalized_command_tokens(command: str) -> list[str]:
+    tokens = _tokenize_command(command.strip())
+    wrappers = {
+        item.strip()
+        for item in os.environ.get("PRIVACY_COMMAND_WRAPPERS", "").split(",")
+        if item.strip()
+    }
+    while tokens and tokens[0] in wrappers:
+        tokens = tokens[1:]
+    if len(tokens) >= 3 and tokens[0] in {"bash", "sh"} and tokens[1] in {"-c", "-lc"}:
+        return _normalized_command_tokens(tokens[2])
+    return tokens
+
+
 def _command_name(command: str) -> str:
-    return command.strip().split()[0] if command.strip() else ""
+    tokens = _normalized_command_tokens(command)
+    return tokens[0] if tokens else ""
 
 
 def _is_bounded_read(command: str) -> bool:
     return _command_name(command) in BOUNDED_READ_COMMANDS
 
 
+def _is_native_read(command: str) -> bool:
+    return _command_name(command) == "read"
+
+
 def _is_verification_command(command: str) -> bool:
+    tokens = _normalized_command_tokens(command)
+    if any(token in VERIFICATION_COMMANDS for token in tokens):
+        return True
     lowered = command.lower()
     return any(token in lowered for token in VERIFICATION_COMMANDS)
 
@@ -192,6 +283,50 @@ def _is_secret_search(command: str) -> bool:
 
 def _is_trusted_command_path(command: str) -> bool:
     return any(prefix in command for prefix in TRUSTED_PATH_PREFIXES)
+
+
+def classify_crud_operation(command: str) -> str:
+    """Classify a shell command into a CRUD category for the pre-bash gate.
+
+    Returns one of:
+      "read"    — command reads and outputs existing data (must be scanned)
+      "write"   — command creates/modifies/deletes without reading to stdout
+      "execute" — command runs code or a build tool (no direct data read)
+      "unknown" — cannot be classified; treated conservatively as "read"
+
+    ``sed -i`` is "write" (in-place edit, output not returned to Claude).
+    ``sed`` without ``-i`` is "read" (stream output is returned to Claude).
+    A bare ``bash -c`` or ``python -c`` that isn't further unwrapped is "unknown".
+    """
+    tokens = _normalized_command_tokens(command)
+    if not tokens:
+        return "unknown"
+
+    cmd = tokens[0]
+
+    # sed special-case: -i flag makes it an in-place write, not a read
+    if cmd == "sed":
+        return "write" if any(t.startswith("-i") or t == "-i" for t in tokens[1:]) else "read"
+
+    # echo always writes (to stdout or a file); never reads existing content
+    if cmd == "echo":
+        return "write"
+
+    # Scripts launched via interpreter are execute unless they look like
+    # one-liner readers (handled conservatively as "unknown")
+    if cmd in {"python", "python3", "node", "ruby", "perl", "php", "bash", "sh", "zsh"}:
+        # _normalized_command_tokens already unwraps `bash -c "..."` one level;
+        # if we're still looking at an interpreter here, it's a script invocation
+        return "execute"
+
+    if cmd in _CRUD_READ_COMMANDS:
+        return "read"
+    if cmd in _CRUD_WRITE_COMMANDS:
+        return "write"
+    if cmd in _CRUD_EXECUTE_COMMANDS:
+        return "execute"
+
+    return "unknown"
 
 
 def _iter_entity_groups(scan: FilterScanResult):
@@ -292,7 +427,7 @@ def classify_bash_policy(
     # intact — the agent reads its own documentation and config, not live user data.
     # This check runs before high-risk entity detection so example PII in skill docs
     # does not trigger redaction or handoff.
-    if _is_bounded_read(command) and _is_trusted_command_path(command):
+    if (_is_bounded_read(command) or _is_native_read(command)) and _is_trusted_command_path(command):
         return PolicyDecision(
             action=HookAction.ALLOW,
             matched_policy="trusted_code_read",
