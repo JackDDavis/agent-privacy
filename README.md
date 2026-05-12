@@ -1,85 +1,90 @@
-# privacy-router
+# privacy-filter
 
-Layered privacy routing for AI-assisted workflows.
+PII guard hooks for AI agent runtimes (Codex, Claude Code, Copilot CLI).
 
-`privacy-router` provides a local privacy boundary between an agent host and trusted private backends. It scans locally, decides whether content should continue unchanged, continue in redacted form, route to a private backend, or stop, then shapes the returned result so downstream agents only receive the minimum safe context they need.
+Intercepts prompts, command strings, and tool output to detect and block or redact sensitive content before it reaches the frontier model or gets logged.
 
-## What this repo includes
+---
 
-- a local FastAPI filter service
-- a policy and audit layer for prompt, tool-output, and pre-command events
-- a routed handoff layer with two backend paths:
-  - **DIRECT** for bounded summarization through an Ollama-compatible `/api/chat` endpoint
-  - **OPENCLAW** for higher-risk and command-oriented local-private work
-- executable hook wrappers for **Claude Code** and **Codex**
-- install-ready host configuration files and config examples
+## How it works
 
-## Start here
+A remote filter service (`http://192.168.136.228:8005/filter`) provides NLP-based PII detection. The hooks add deterministic regex patterns on top as a fallback — so obvious PII (SSNs, private keys, credential URLs) is caught even when the model service is unavailable.
 
-- **Install and host setup:** [`docs/installation.md`](docs/installation.md)
-- **Project structure and system design:** [`docs/architecture.md`](docs/architecture.md)
-- **Behavior and decision flows:** [`docs/flows.md`](docs/flows.md)
-- **Contributing:** [`CONTRIBUTING.md`](CONTRIBUTING.md)
+**Risk levels** — `High > Medium > Low`:
 
-## Supported setups
+| Level | Examples | Default action |
+|-------|----------|---------------|
+| High | Secrets, private keys, SSNs, account numbers, credential-bearing URLs | Block |
+| Medium | Email, phone, street address | Redact or offer choices |
+| Low | Names, dates | Present numbered options |
 
-| Host | DIRECT only | OPENCLAW | Install assets |
-| --- | --- | --- | --- |
-| Claude Code | Yes | Yes | `hooks/claude/`, `install/claude/settings.json` |
-| Codex | Yes | Yes | `hooks/codex/`, `install/codex/hooks.json` |
+**Hook coverage per agent**:
 
-Use **DIRECT only** when you want the fast path without OpenClaw. Use **OPENCLAW** when you want command-oriented or higher-risk handoffs to stay on the local-private agent path.
+| Event | Codex | Claude Code | Copilot CLI |
+|-------|-------|-------------|-------------|
+| Prompt (pre-turn) | ✅ | ✅ | ✅ |
+| Pre-tool (command) | ✅ | ✅ | ✅ |
+| Post-tool (output) | ✅ | ✅ (Bash/Read/Edit/Write) | ✅ |
 
-## Repository layout
+---
 
-| Path | Purpose |
-| --- | --- |
-| `privacy_router/` | Core implementation package |
-| `privacy_router/main.py` | Local filter service |
-| `privacy_router/hook_policy.py` | Policy classification, audit logging, OpenClaw routing |
-| `privacy_router/handoff_router.py` | Route selection and DIRECT backend dispatch |
-| `privacy_router/hook_runner.py` | Host-facing hook entry point |
-| `privacy_router/hook_models.py` | Shared models and config types |
-| `hooks/` | Executable host hook wrappers |
-| `install/` | Install-ready host configs and config examples |
-| `docs/` | Public documentation |
-| `tests/` | Automated test suite |
+## Architecture
 
-## Quick local run
+The `pii_guard` Python package (`agent-tools/pii-guard/pii_guard/`) is the single source of truth. Agent-specific hook scripts are thin adapters.
 
-```bash
-cd <repo-root>
-bash install.sh
+```
+agent-tools/pii-guard/
+├── pii_guard/
+│   ├── client.py       — remote filter client
+│   ├── classifier.py   — risk classification, CRUD gating, deterministic patterns
+│   ├── locations.py    — trusted operational path exemptions
+│   ├── redaction.py    — fallback redaction, placeholder repair
+│   └── contracts.py    — per-agent response builders, handoff routing
+└── tests/
+    ├── test_classifier.py
+    ├── test_contracts.py
+    ├── test_installed_claude_hooks.py
+    ├── test_installed_codex_hooks.py
+    └── test_installed_copilot_hooks.py
+
+~/.codex/hooks/         — thin Codex adapters
+~/.copilot/hooks/       — thin Copilot adapters
+~/.claude/hooks/        — thin Claude Code adapters
 ```
 
-By default, `install.sh` installs the Python environment, stages backend config files, and installs or renders Claude Code and Codex host configs.
+**CRUD-aware gating**: the guard only scans ingress surfaces (prompt text, command strings, file reads, command output). Normal generation output is never scanned.
 
-Run tests:
+**Safe locations**: reads of trusted operational paths (hook scripts, skill files, agent config) are exempt from routine scanning. Secret files (`.env`, `*.pem`, `*.key`, etc.) under those paths are still scanned.
+
+**Fail-closed**: when the filter service is unavailable, deterministic patterns run locally. High-risk content is blocked with no raw content in the response. Low-risk content emits a warning with no content exposed.
+
+---
+
+## Running tests
 
 ```bash
-cd <repo-root>
-.venv/bin/python -m pytest tests/ -q
+# Unit tests (no network required)
+/home/jack/.venvs/shared-tools/bin/pytest agent-tools/pii-guard/tests/ -m unit -v
+
+# Existing Copilot hook tests
+/home/jack/.venvs/shared-tools/bin/pytest ~/.copilot/hooks/tests/ -v
+
+# Integration tests (requires live filter service)
+/home/jack/.venvs/shared-tools/bin/pytest agent-tools/pii-guard/tests/ -m integration -v
 ```
 
-## Install assets
+---
 
-- Claude Code settings template: `install/claude/settings.json`
-- Codex hooks template: `install/codex/hooks.json`
-- DIRECT config example: `install/config/direct_inference.example.json`
-- Local-agent config example: `install/config/agent.example.json`
+## Current status
 
-## Compatibility note
+**Branch `001-pii-guard-rehardening`** — re-hardening in progress.
 
-The public project name is **privacy-router**.
+Spec, implementation plan, and 46-task breakdown are complete. See:
 
-Some runtime identifiers still use `privacy-filter` for compatibility with the current config and service surface, including:
+- [`specs/001-pii-guard-rehardening/spec.md`](specs/001-pii-guard-rehardening/spec.md)
+- [`specs/001-pii-guard-rehardening/plan.md`](specs/001-pii-guard-rehardening/plan.md)
+- [`specs/001-pii-guard-rehardening/tasks.md`](specs/001-pii-guard-rehardening/tasks.md)
 
-- `~/.config/privacy-filter/...`
-- service names such as `privacy-filter.service`
-- log and lock file names
+Goal: move all shared logic into `pii_guard/`, reduce hook dirs to thin adapters, add CRUD gating, safe-location exemptions, and fail-closed behavior.
 
-## Current boundaries
-
-- The user-facing decision model stays centered on `allow`, `redact`, and `handoff`.
-- DIRECT routing is intended for bounded summarization-style tasks where a minimal structured result is enough.
-- OPENCLAW remains the conservative path for risky prompts, command-oriented tasks, and unknown combinations.
+The previous shared logic lived in `.copilot/hooks/_filter_client.py` and was imported by all three agent runtimes via `sys.path`. That coupling is what this work removes.
