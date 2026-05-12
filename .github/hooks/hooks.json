@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "hooks": {
+    "userPromptSubmitted": [
+      {
+        "type": "command",
+        "bash": "/home/jack/.copilot/hooks/pii_prompt_hook.py",
+        "timeoutSec": 180
+      }
+    ],
+    "preToolUse": [
+      {
+        "type": "command",
+        "bash": "/home/jack/.copilot/hooks/pii_pre_tool_hook.py",
+        "timeoutSec": 10
+      },
+      {
+        "matcher": "bash",
+        "type": "command",
+        "bash": "/home/jack/.copilot/hooks/pii_pre_bash_hook.py",
+        "timeoutSec": 180
+      },
+      {
+        "matcher": "bash",
+        "type": "command",
+        "bash": "/home/jack/.copilot/hooks/local_summarize_hook.py",
+        "timeoutSec": 180
+      }
+    ],
+    "postToolUse": [
+      {
+        "matcher": "bash|view|edit|create",
+        "type": "command",
+        "bash": "/home/jack/.copilot/hooks/pii_post_bash_hook.py",
+        "timeoutSec": 180
+      }
+    ]
+  }
+}
