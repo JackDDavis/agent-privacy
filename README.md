@@ -23,8 +23,11 @@ A remote filter service (`http://192.168.136.228:8005/filter`) provides NLP-base
 | Event | Codex | Claude Code | Copilot CLI |
 |-------|-------|-------------|-------------|
 | Prompt (pre-turn) | ✅ | ✅ | ✅ |
-| Pre-tool (command) | ✅ | ✅ | ✅ |
-| Post-tool (output) | ✅ | ✅ (Bash/Read/Edit/Write) | ✅ |
+| Pre-tool / command scan | ✅ | ✅ | ✅ |
+| Pre-tool / pending-PII deny | — | — | ✅ (flag-based, Copilot-only) |
+| Post-tool (output) | ✅ | ✅ Bash/Read; skips Edit/Write | ✅ |
+
+Copilot has an additional `pii_pre_tool_hook.py` that enforces a prompt-level PII finding into the next tool call. When the prompt hook blocks on PII it writes a flag to a temp file; the pre-tool hook reads and consumes that flag to deny the tool call — preventing the agent from proceeding in the same turn even if the user dismisses the prompt warning.
 
 ---
 
@@ -77,14 +80,26 @@ agent-tools/pii-guard/
 
 ## Current status
 
-**Branch `001-pii-guard-rehardening`** — re-hardening in progress.
+**Branch `001-pii-guard-rehardening`** — planning complete, implementation not yet started.
 
-Spec, implementation plan, and 46-task breakdown are complete. See:
+| Artifact | Status |
+|----------|--------|
+| [spec.md](specs/001-pii-guard-rehardening/spec.md) | ✅ Complete + clarified |
+| [plan.md](specs/001-pii-guard-rehardening/plan.md) | ✅ Complete |
+| [research.md](specs/001-pii-guard-rehardening/research.md) | ✅ All decisions documented |
+| [data-model.md](specs/001-pii-guard-rehardening/data-model.md) | ✅ Complete |
+| [tasks.md](specs/001-pii-guard-rehardening/tasks.md) | ✅ 46 tasks across 9 phases |
+| `pii_guard/` package | ⬜ Not yet created |
+| Agent adapter rewrites | ⬜ Not yet started |
 
-- [`specs/001-pii-guard-rehardening/spec.md`](specs/001-pii-guard-rehardening/spec.md)
-- [`specs/001-pii-guard-rehardening/plan.md`](specs/001-pii-guard-rehardening/plan.md)
-- [`specs/001-pii-guard-rehardening/tasks.md`](specs/001-pii-guard-rehardening/tasks.md)
+**What changes in this branch**:
 
-Goal: move all shared logic into `pii_guard/`, reduce hook dirs to thin adapters, add CRUD gating, safe-location exemptions, and fail-closed behavior.
+- All shared PII logic moves from `.copilot/hooks/_filter_client.py` into a proper Python package at `agent-tools/pii-guard/pii_guard/`
+- All three agent hook directories become thin adapters (no business logic, just delegation)
+- New capabilities added: CRUD-aware gating, safe-location exemptions, fail-closed filter outage behavior, credential URL detection, `1:` allow-prefix for Claude Code + Copilot
+- `_filter_client.py` stays as a re-export shim during migration, then is deleted
 
-The previous shared logic lived in `.copilot/hooks/_filter_client.py` and was imported by all three agent runtimes via `sys.path`. That coupling is what this work removes.
+**Known issues captured in analysis** (to fix before/during implementation):
+
+- Shim installed in Phase 2 references modules (`classifier`, `redaction`, `contracts`) that don't exist until Phase 3–7 — shim must start as client-only and expand as modules land
+- `pii_pre_tool_hook.py` (Copilot flag-based deny) has no `_filter_client.py` dependency and needs no migration
