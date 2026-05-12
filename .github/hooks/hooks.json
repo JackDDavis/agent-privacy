@@ -34,6 +34,13 @@
         "bash": "/home/jack/.copilot/hooks/pii_post_bash_hook.py",
         "timeoutSec": 180
       }
+    ],
+    "agentStop": [
+      {
+        "type": "command",
+        "bash": "/home/jack/.copilot/hooks/pii_agent_stop_hook.py",
+        "timeoutSec": 10
+      }
     ]
   }
 }
