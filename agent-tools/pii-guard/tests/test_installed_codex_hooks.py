@@ -95,17 +95,25 @@ class TestCodexPromptHook:
 class TestCodexPreBashHook:
     @pytest.mark.unit
     def test_clean_command_passes(self, capsys):
-        mock_ft = MagicMock(return_value={"spans": []})
-        resp, code = _run_hook(pre_bash_hook, {"tool_input": {"command": "ls -la"}}, capsys, filter_mock=mock_ft)
+        resp, code = _run_hook(pre_bash_hook, {"tool_input": {"command": "ls -la"}}, capsys)
         assert resp is None
 
     @pytest.mark.unit
     def test_secret_in_command_blocks(self, capsys):
-        data = {"spans": [{"entity_group": "secret", "score": 0.9, "word": "apikey123"}]}
-        mock_ft = MagicMock(return_value=data)
-        resp, code = _run_hook(pre_bash_hook, {"tool_input": {"command": "curl -H 'X-Api-Key: apikey123'"}}, capsys, filter_mock=mock_ft)
+        resp, code = _run_hook(pre_bash_hook, {
+            "tool_input": {"command": "curl 'https://example.com/path?token=abc123'"}
+        }, capsys)
         assert resp is not None
-        assert resp["continue"] is False
+        assert resp["decision"] == "block"
+
+    @pytest.mark.unit
+    def test_trusted_operational_read_passes(self, capsys):
+        resp, code = _run_hook(pre_bash_hook, {
+            "tool_input": {
+                "command": "rtk sed -n '1,120p' /home/jack/agent-tools/pii-guard/PLAN.md"
+            }
+        }, capsys)
+        assert resp is None
 
 
 class TestCodexPostBashHook:
@@ -121,23 +129,23 @@ class TestCodexPostBashHook:
         mock_ft = MagicMock(return_value=data)
         resp, code = _run_hook(post_bash_hook, {"tool_response": {"output": "test@example.com"}}, capsys, filter_mock=mock_ft)
         assert resp is not None
-        assert resp["continue"] is False
-        assert "[PRIVATE_EMAIL]" in resp["stopReason"]
+        assert resp["decision"] == "block"
+        assert "[PRIVATE_EMAIL]" in resp["reason"]
 
     @pytest.mark.unit
     def test_filter_unavailable_fail_closed_no_content(self, capsys):
         mock_ft = MagicMock(return_value=None)
         resp, code = _run_hook(post_bash_hook, {"tool_response": {"output": "some output"}}, capsys, filter_mock=mock_ft)
         assert resp is not None
-        assert resp["continue"] is False
-        assert "some output" not in resp.get("stopReason", "")
+        assert resp["decision"] == "block"
+        assert "some output" not in resp.get("reason", "")
 
     @pytest.mark.unit
     def test_filter_unavailable_high_risk_blocks(self, capsys):
         mock_ft = MagicMock(return_value=None)
         resp, code = _run_hook(post_bash_hook, {"tool_response": {"output": "SSN: 123-45-6789"}}, capsys, filter_mock=mock_ft)
         assert resp is not None
-        assert resp["continue"] is False
+        assert resp["decision"] == "block"
 
     @pytest.mark.unit
     def test_trusted_config_read_passes(self, capsys):

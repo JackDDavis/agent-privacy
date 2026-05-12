@@ -49,7 +49,7 @@ class TestCodexResponse:
     @pytest.mark.unit
     def test_high_tool_blocks(self):
         resp = build_codex_response(RiskLevel.High, hook_type="tool")
-        assert resp["continue"] is False
+        assert resp["decision"] == "block"
 
     @pytest.mark.unit
     def test_medium_prompt_blocks(self):
@@ -107,8 +107,7 @@ class TestFailClosedResponses:
     def test_warn_response_no_content(self):
         """Filter unavailable + no high patterns → warn with no content."""
         resp = build_warn_response("codex")
-        assert "continue" in resp
-        assert resp["continue"] is False
+        assert resp["decision"] == "block"
         # No raw content fields
         assert "output" not in resp
         assert "redacted" not in resp
@@ -118,7 +117,7 @@ class TestFailClosedResponses:
     def test_block_response_no_content(self):
         """Filter unavailable + deterministic High → block with no content."""
         resp = build_block_response("codex")
-        assert resp["continue"] is False
+        assert resp["decision"] == "block"
         assert "output" not in resp
         assert "redacted" not in resp
 

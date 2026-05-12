@@ -112,7 +112,7 @@ def build_codex_response(
         # Pre/post-tool hooks
         if risk_level >= RiskLevel.Medium:
             reason = _high_block_reason() if risk_level == RiskLevel.High else _medium_stop_reason(data, text)
-            return {"continue": False, "stopReason": reason}
+            return {"decision": "block", "reason": reason}
 
     return None
 
@@ -205,6 +205,9 @@ def build_warn_response(agent: str, *, hook_type: str = "tool") -> dict:
     if hook_type == "prompt":
         return {"decision": "block", "reason": reason}
 
+    if agent == "codex":
+        return {"decision": "block", "reason": reason}
+
     return {"continue": False, "stopReason": reason}
 
 
@@ -220,6 +223,9 @@ def build_block_response(agent: str, *, hook_type: str = "tool") -> dict:
         }
 
     if hook_type == "prompt":
+        return {"decision": "block", "reason": reason}
+
+    if agent == "codex":
         return {"decision": "block", "reason": reason}
 
     return {"continue": False, "stopReason": reason}
