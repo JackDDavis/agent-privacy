@@ -11,12 +11,12 @@ The tool is intended for two use cases:
 1. Ad hoc local diagnostics run directly from the terminal.
 2. Reusable invocation from skills or other agent tooling that need a machine-readable health result.
 
-The initial version will live under `.codex` rather than inside a project repository. It is a diagnostic utility, not part of any application codebase.
+The initial version will live in a shared workspace tooling directory rather than under `.codex` or inside a project repository. It is a diagnostic utility, not part of any application codebase.
 
 ## Location
 
-- Primary script: `/home/jack/.codex/tools/openclaw_healthcheck.py`
-- Optional wrapper or supporting docs may live alongside it in `/home/jack/.codex/tools/`
+- Primary script: `/home/jack/agent-tools/openclaw/openclaw_healthcheck.py`
+- Optional helper modules or supporting docs may live alongside it in `/home/jack/agent-tools/openclaw/`
 
 ## Design Summary
 
@@ -68,15 +68,20 @@ The suite will run these checks in order:
    - Probe the remote inference endpoint over HTTP.
    - Distinguish DNS, connect, timeout, TLS, and HTTP status failures.
 
-7. Model availability
+7. Server state
+   - Probe `/api/ps` on the inference host after endpoint reachability succeeds.
+   - Detect whether any model is loaded, whether the expected model is loaded, how much of the model is resident in VRAM, and whether the configured context length looks unnecessarily large.
+   - Emit `warn` rather than `fail` for cold-start or partial-GPU conditions so the tool can distinguish performance risks from hard outages.
+
+8. Model availability
    - Use the most direct supported endpoint available for the configured service to determine whether the target model exists.
    - If a provider-specific listing endpoint is not available, fall back to inference-based detection and mark the result as inferred.
 
-8. Direct inference round-trip
+9. Direct inference round-trip
    - Send a minimal test request directly to the remote endpoint.
    - Validate that a syntactically valid response is returned and that it references the expected model when possible.
 
-9. Local A2A handoff
+10. Local A2A handoff
    - Invoke `openclaw agent --agent <agent> --local -m "A2A Request: ..."` with a minimal non-sensitive payload.
    - Confirm whether the request returns a usable response, exits silently, times out, or fails with a specific runtime error.
 
@@ -96,6 +101,7 @@ The script will produce:
   - `auth`
   - `agent_config`
   - `endpoint`
+  - `server`
   - `model`
   - `a2a`
 
@@ -115,6 +121,7 @@ The tool should avoid ambiguous conclusions when possible:
 
 - If the gateway health check fails but direct endpoint inference succeeds, the primary issue is gateway or agent integration, not the model host.
 - If direct endpoint reachability fails, downstream model and inference checks should be marked `skip` or `fail` with dependency context rather than duplicated generic errors.
+- If `/api/ps` reports no loaded model or partial GPU residency, the tool should report that as a server-performance warning rather than a hard outage.
 - If the local A2A handoff exits without usable output, the tool should report that explicitly instead of treating exit code `0` as success.
 - If model presence cannot be confirmed directly, the tool should state whether success was inferred from a successful generation response.
 
@@ -148,3 +155,4 @@ The initial validation target is correctness of diagnosis and stable output shap
 - The tool should be Python, not shell.
 - The default behavior should be a fuller suite that attempts to determine the true state of the stack, not only endpoint reachability.
 - The tool should be reusable by future skills through JSON output and a stable CLI contract.
+- The tool should live in `/home/jack/agent-tools/` so it can be shared by all agents.

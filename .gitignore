@@ -1,7 +1,52 @@
-.health_ok
+# Shell / system
+.bash_history
+.bash_logout
+.bashrc
+.profile
+.motd_shown
+.sudo_as_admin_successful
+.lesshst
+.gitconfig
+.landscape/
+.net/
+.local/
+.config/
+
+# Caches & package managers
+.cache/
+.npm/
+.npm-global/
+.npmrc
+.playwright/
+
+# IDE / editors
+.cursor/
+.cursor-server/
+
+# Virtual environments
+.venvs/
 .venv/
+
+# Logs & temp
+*.log
+tmp/
+privacy-filter.log
+
+# Sensitive / credential stores
+.tokenjuice/
+.claude.json
+
+# Python build artifacts
 __pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+dist/
+build/
 .pytest_cache/
+
+# Misc
+.health_ok
 .claude/
 .specify/
 *.bak
