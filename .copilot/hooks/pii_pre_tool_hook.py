@@ -13,6 +13,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 try:
@@ -48,6 +49,17 @@ def main() -> int:
         _log(f"[preToolUse] fired for tool={tool}, flag exists={_FLAG.exists()}")
         if not _FLAG.exists():
             return 0
+
+        # TTL guard: discard flags older than 30 seconds to prevent stale
+        # flags from a previous turn blocking the current one.
+        try:
+            age = time.time() - _FLAG.stat().st_mtime
+            if age > 30:
+                _log(f"[preToolUse] discarding stale flag (age={age:.1f}s)")
+                _FLAG.unlink(missing_ok=True)
+                return 0
+        except Exception:
+            pass
 
         finding = json.loads(_FLAG.read_text())
         _FLAG.unlink(missing_ok=True)

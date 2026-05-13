@@ -59,21 +59,22 @@ def main() -> int:
         prompt = payload.get("prompt", "") or ""
         decision_id = begin_turn()
 
+        # Always clear stale flags from previous turns up front.
+        # A new flag is only written below if THIS prompt is flagged.
+        _clear_flag()
+
         if not prompt or is_allow_prefix(prompt):
-            _clear_flag()
             emit_audit(decision_id=decision_id, agent=AGENT, hook_event="prompt",
                        content=prompt, t0=t0,
                        matched_policy="allow_prefix" if is_allow_prefix(prompt) else "empty")
             return 0
         if is_session_resume(prompt):
-            _clear_flag()
             emit_audit(decision_id=decision_id, agent=AGENT, hook_event="prompt",
                        content=prompt, t0=t0, matched_policy="session_resume")
             return 0
         if is_slash_command(prompt):
             prompt = strip_slash_command(prompt)
             if not prompt:
-                _clear_flag()
                 emit_audit(decision_id=decision_id, agent=AGENT, hook_event="prompt",
                            content="", t0=t0, matched_policy="slash_command")
                 return 0
@@ -103,7 +104,6 @@ def main() -> int:
 
         data = filter_text(prompt, timeout=TIMEOUT_FAST)
         if data is None:
-            _clear_flag()
             emit_audit(decision_id=decision_id, agent=AGENT, hook_event="prompt",
                        content=prompt, t0=t0, action="allow",
                        matched_policy="degraded", reason="filter unavailable",
@@ -124,7 +124,6 @@ def main() -> int:
             "low_risk_spans": sum(1 for s in spans if s.get("entity_group") in ("private_person", "private_date")),
         }
         if risk == RiskLevel.None_:
-            _clear_flag()
             emit_audit(decision_id=decision_id, agent=AGENT, hook_event="prompt",
                        content=prompt, t0=t0, action="allow",
                        matched_policy="clean", scanners=scanners)
@@ -135,8 +134,6 @@ def main() -> int:
             content = resp.get("responseContent", "PII detected")
             _save_flag({"tier": risk.value.lower(), "reason": content})
             print(json.dumps(resp))
-        else:
-            _clear_flag()
         emit_audit(decision_id=decision_id, agent=AGENT, hook_event="prompt",
                    content=prompt, t0=t0, risk_level=risk.value,
                    action="block" if resp else "allow",
