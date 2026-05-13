@@ -55,6 +55,24 @@ class TestCodexResponse:
     def test_medium_prompt_blocks(self):
         resp = build_codex_response(RiskLevel.Medium, hook_type="prompt")
         assert resp["decision"] == "block"
+        assert "Route to OpenClaw" in resp["reason"]
+
+    @pytest.mark.unit
+    def test_medium_prompt_with_redaction_offers_handoff(self):
+        data = {
+            "redacted": "check junk mail for [PRIVATE_EMAIL]",
+            "spans": [{"entity_group": "private_email", "score": 0.9, "word": "a@b.com"}],
+        }
+        resp = build_codex_response(
+            RiskLevel.Medium,
+            data=data,
+            text="check junk mail for a@b.com",
+            hook_type="prompt",
+        )
+        assert resp["decision"] == "block"
+        assert "Send redacted" in resp["reason"]
+        assert "Route to OpenClaw" in resp["reason"]
+        assert "Edit" in resp["reason"]
 
 
 class TestClaudeResponse:
@@ -82,6 +100,12 @@ class TestClaudeResponse:
         resp = build_claude_response(RiskLevel.High, hook_type="tool")
         assert resp["continue"] is False
 
+    @pytest.mark.unit
+    def test_medium_prompt_offers_handoff(self):
+        resp = build_claude_response(RiskLevel.Medium, hook_type="prompt")
+        assert resp["decision"] == "block"
+        assert "Route to OpenClaw" in resp["reason"]
+
 
 class TestCopilotResponse:
     @pytest.mark.unit
@@ -106,6 +130,12 @@ class TestCopilotResponse:
     def test_high_tool_blocks(self):
         resp = build_copilot_response(RiskLevel.High, hook_type="tool")
         assert resp["continue"] is False
+
+    @pytest.mark.unit
+    def test_medium_prompt_offers_handoff(self):
+        resp = build_copilot_response(RiskLevel.Medium, hook_type="prompt")
+        assert resp["handled"] is True
+        assert "Route to OpenClaw" in resp["responseContent"]
 
 
 class TestFailClosedResponses:

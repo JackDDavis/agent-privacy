@@ -6,6 +6,7 @@ as modules and simulating hook payloads via mocked stdin.
 import importlib.util
 import io
 import json
+import os
 import sys
 from unittest.mock import patch, MagicMock
 
@@ -66,6 +67,66 @@ class TestClaudePromptHook:
         resp, code = _run_hook(prompt_hook, {"prompt": "email me at a@b.com"}, capsys, filter_mock=mock_ft)
         assert resp is not None
         assert resp["decision"] == "block"
+        assert "Route to OpenClaw" in resp["reason"]
+
+    @pytest.mark.unit
+    def test_prompt_email_medium_saves_pending_handoff(self, capsys, tmp_path):
+        data = {"spans": [{"entity_group": "private_email", "score": 0.9, "word": "a@b.com"}]}
+        mock_ft = MagicMock(return_value=data)
+        with patch.dict(os.environ, {"PII_GUARD_PENDING_DIR": str(tmp_path)}):
+            resp, code = _run_hook(
+                prompt_hook,
+                {"prompt": "check junk mail for a@b.com"},
+                capsys,
+                filter_mock=mock_ft,
+            )
+        assert resp is not None
+        pending_files = list(tmp_path.glob("claude-*.json"))
+        assert len(pending_files) == 1
+        pending = json.loads(pending_files[0].read_text())
+        assert pending["prompt"] == "check junk mail for a@b.com"
+
+    @pytest.mark.unit
+    def test_handoff_selection_uses_pending_prompt(self, capsys, tmp_path):
+        with patch.dict(os.environ, {"PII_GUARD_PENDING_DIR": str(tmp_path)}):
+            pending_path = prompt_hook.save_pending_prompt(
+                agent="claude",
+                decision_id="test-decision",
+                prompt="check junk mail for a@b.com",
+                redacted="check junk mail for [PRIVATE_EMAIL]",
+            )
+            mock_ft = MagicMock()
+            completed = MagicMock(returncode=0, stdout="answer: done\n", stderr="")
+            with patch("pii_guard.contracts.subprocess.run", return_value=completed) as run_mock:
+                resp, code = _run_hook(
+                    prompt_hook,
+                    {"prompt": "2"},
+                    capsys,
+                    filter_mock=mock_ft,
+                )
+        mock_ft.assert_not_called()
+        assert resp is not None
+        assert resp["decision"] == "block"
+        assert "OpenClaw handoff result" in resp["reason"]
+        assert "answer: done" in resp["reason"]
+        assert "a@b.com" not in resp["reason"]
+        run_mock.assert_called_once()
+        assert str(pending_path) in run_mock.call_args.args[0]
+
+    @pytest.mark.unit
+    def test_handoff_selection_without_pending_blocks(self, capsys, tmp_path):
+        with patch.dict(os.environ, {"PII_GUARD_PENDING_DIR": str(tmp_path)}):
+            mock_ft = MagicMock()
+            resp, code = _run_hook(
+                prompt_hook,
+                {"prompt": "2"},
+                capsys,
+                filter_mock=mock_ft,
+            )
+        mock_ft.assert_not_called()
+        assert resp is not None
+        assert resp["decision"] == "block"
+        assert "no pending blocked prompt" in resp["reason"]
 
     @pytest.mark.unit
     def test_prompt_name_low(self, capsys):

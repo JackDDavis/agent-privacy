@@ -14,12 +14,22 @@ from pii_guard.classifier import (
     is_slash_command, strip_slash_command, has_ssn,
 )
 from pii_guard.client import filter_text, TIMEOUT_FAST
-from pii_guard.contracts import build_claude_response
+from pii_guard.contracts import (
+    build_claude_response,
+    build_handoff_missing_response,
+    build_handoff_selected_response,
+)
 from pii_guard.hook_runtime import (
     begin_turn,
     emit_audit,
     scan_prompt_for_secrets,
     secret_block_message,
+)
+from pii_guard.pending import (
+    clear_pending_prompt,
+    is_handoff_selection,
+    load_pending_prompt,
+    save_pending_prompt,
 )
 
 AGENT = "claude"
@@ -34,6 +44,21 @@ def main() -> int:
     if not prompt:
         emit_audit(decision_id=decision_id, agent=AGENT, hook_event="prompt",
                    content="", t0=t0, matched_policy="empty")
+        return 0
+    pending = load_pending_prompt(AGENT)
+    if pending and is_handoff_selection(prompt):
+        _, pending_path = pending
+        resp = build_handoff_selected_response(AGENT, str(pending_path))
+        print(json.dumps(resp))
+        emit_audit(decision_id=decision_id, agent=AGENT, hook_event="prompt",
+                   content="", t0=t0, action="allow",
+                   matched_policy="pending_handoff_selected")
+        return 0
+    if is_handoff_selection(prompt):
+        print(json.dumps(build_handoff_missing_response(AGENT)))
+        emit_audit(decision_id=decision_id, agent=AGENT, hook_event="prompt",
+                   content="", t0=t0, action="block",
+                   matched_policy="pending_handoff_missing")
         return 0
     if is_allow_prefix(prompt):
         emit_audit(decision_id=decision_id, agent=AGENT, hook_event="prompt",
@@ -99,6 +124,16 @@ def main() -> int:
     }
     resp = build_claude_response(risk, data=data, text=prompt, hook_type="prompt")
     action = "block" if resp and resp.get("decision") == "block" else "allow"
+    if risk == RiskLevel.Medium and action == "block":
+        save_pending_prompt(
+            agent=AGENT,
+            decision_id=decision_id,
+            prompt=prompt,
+            redacted=data.get("redacted") if isinstance(data, dict) else None,
+            risk_level=risk.value,
+        )
+    elif risk == RiskLevel.None_:
+        clear_pending_prompt(AGENT)
     if resp:
         print(json.dumps(resp))
     emit_audit(decision_id=decision_id, agent=AGENT, hook_event="prompt",

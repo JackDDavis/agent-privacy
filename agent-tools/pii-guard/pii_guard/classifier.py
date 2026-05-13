@@ -158,6 +158,19 @@ _GITHUB_REPO_CONTEXT_RE = re.compile(
     r'|(?<![\w.-])[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?![\w.-])',
     re.IGNORECASE,
 )
+# RFC 1918 private IP URLs (10.x, 172.16-31.x, 192.168.x) — not PII,
+# but the NLP model tags them as private_url. Exempt unless they carry
+# sensitive query parameters (checked by _span_in_context via allow_sensitive_url=False).
+_PRIVATE_IP_URL_CONTEXT_RE = re.compile(
+    r'\bhttps?://'
+    r'(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}'
+    r'|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}'
+    r'|192\.168\.\d{1,3}\.\d{1,3}'
+    r'|127\.\d{1,3}\.\d{1,3}\.\d{1,3}'
+    r'|localhost)'
+    r'(?::\d+)?(?:/[^\s<>"\']*)?',
+    re.IGNORECASE,
+)
 _SLASH_COMMAND_RE = re.compile(r'^\s*/[A-Za-z0-9][A-Za-z0-9_:-]*(?:\s|$)')
 _SESSION_RESUME_RE = re.compile(
     r'^\s*(?:resume\s+session|codex\s+resume)\s+\S+',
@@ -301,6 +314,16 @@ def is_span_in_benign_public_url_context(span: dict, data: dict) -> bool:
     return _span_in_context(span, data, _PUBLIC_URL_CONTEXT_RE, allow_sensitive_url=False)
 
 
+def is_span_in_private_ip_url_context(span: dict, data: dict) -> bool:
+    """Return True when a detected span is part of a private-IP URL without tokens.
+
+    RFC 1918 addresses (10.x, 172.16-31.x, 192.168.x) and localhost are not
+    PII; the NLP model tags them as private_url. Sensitive query parameters
+    (tokens, keys, passwords) still block even on private IPs.
+    """
+    return _span_in_context(span, data, _PRIVATE_IP_URL_CONTEXT_RE, allow_sensitive_url=False)
+
+
 def _span_in_context(
     span: dict,
     data: dict,
@@ -345,6 +368,7 @@ def has_redactable_pii(data: dict, text: str = "", min_score: float = 0.7) -> bo
         and not is_span_in_safe_path(s, data)
         and not is_span_in_github_repo_context(s, data)
         and not is_span_in_benign_public_url_context(s, data)
+        and not is_span_in_private_ip_url_context(s, data)
         and not is_benign_address_span(s, data)
         for s in data.get("spans", [])
     ) or has_address(text)

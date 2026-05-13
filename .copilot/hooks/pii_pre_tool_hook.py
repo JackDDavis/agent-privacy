@@ -17,8 +17,9 @@ import time
 from pathlib import Path
 
 try:
-    from pii_guard.audit import resolve_decision_id  # noqa: F401  side-effect: ensures token still resolvable
+    from pii_guard.hook_runtime import emit_audit, resolve_decision_id
 except Exception:
+    emit_audit = None  # type: ignore[assignment]
     resolve_decision_id = None
 
 _PENDING_DIR = Path(tempfile.gettempdir()) / "copilot_pii_pending"
@@ -36,14 +37,14 @@ def _log(msg: str) -> None:
 
 
 def main() -> int:
+    t0 = time.perf_counter()
     try:
         payload = json.load(sys.stdin)
         tool = payload.get("toolName", "?")
-        # Best-effort: keep the turn correlation token warm so post_bash
-        # still observes the same decision_id even if a long gap elapses.
+        decision_id = "unknown"
         if resolve_decision_id is not None:
             try:
-                resolve_decision_id(os.getppid())
+                decision_id = resolve_decision_id(os.getppid())
             except Exception:
                 pass
         _log(f"[preToolUse] fired for tool={tool}, flag exists={_FLAG.exists()}")
@@ -64,12 +65,27 @@ def main() -> int:
         finding = json.loads(_FLAG.read_text())
         _FLAG.unlink(missing_ok=True)
 
+        tier = finding.get("tier", "unknown")
         reason = finding.get("reason", "PII detected — please rephrase your request.")
-        _log(f"[preToolUse] denying tool={tool} tier={finding.get('tier')}")
+        risk_level = tier.capitalize() if tier in ("high", "medium", "low") else "None"
+        _log(f"[preToolUse] denying tool={tool} tier={tier}")
         print(json.dumps({
             "permissionDecision": "deny",
             "permissionDecisionReason": reason,
         }))
+        if emit_audit is not None:
+            emit_audit(
+                decision_id=decision_id,
+                agent="copilot",
+                hook_event="pre_tool",
+                content="",
+                t0=t0,
+                tool_name=tool,
+                risk_level=risk_level,
+                action="block",
+                matched_policy=f"carry_forward:{tier}",
+                reason=reason,
+            )
     except Exception as e:
         _log(f"[preToolUse] ERROR: {e}")
     return 0
