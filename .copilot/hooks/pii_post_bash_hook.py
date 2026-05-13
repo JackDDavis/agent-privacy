@@ -14,7 +14,7 @@ from pii_guard.classifier import (
     has_ssn, has_private_key, has_credential_url,
 )
 from pii_guard.client import filter_text, TIMEOUT_OUTPUT, MAX_SCAN_BYTES
-from pii_guard.locations import safe_location_result
+from pii_guard.locations import safe_location_result, extract_path_from_command
 from pii_guard.contracts import build_warn_response, build_block_response
 from pii_guard.hook_runtime import (
     emit_audit,
@@ -68,6 +68,12 @@ def main() -> int:
         return 0
 
     path = _extract_path(payload)
+    command = _extract_command(payload)
+
+    # Try extracting path from bash command if not available from tool args
+    if not path and command:
+        path = extract_path_from_command(command)
+
     if path:
         loc = safe_location_result(path)
         if not loc["should_scan"]:
@@ -75,8 +81,6 @@ def main() -> int:
                        content=output, t0=t0, tool_name=tool_name,
                        matched_policy="safe_path")
             return 0
-
-    command = _extract_command(payload)
 
     # ── Secret redaction ────────────────────────────────────────────────────
     redacted_output, sec_scanners = redact_secrets_in_output(output, command=command)

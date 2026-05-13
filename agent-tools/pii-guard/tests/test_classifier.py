@@ -7,7 +7,7 @@ from pii_guard.classifier import (
     low_risk_words, is_allow_prefix, strip_allow_prefix,
     is_slash_command, strip_slash_command, is_session_resume,
 )
-from pii_guard.locations import is_trusted_read, is_sensitive_file, safe_location_result
+from pii_guard.locations import is_trusted_read, is_sensitive_file, safe_location_result, extract_path_from_command
 from pii_guard.redaction import safe_redacted, heuristic_redacted, repair_placeholder
 
 
@@ -440,6 +440,56 @@ class TestSafeLocation:
         }
         assert not has_high_risk_spans(data)
         assert classify(text, data) == RiskLevel.None_
+
+
+# ── Command path extraction ──────────────────────────────────────────────────
+
+class TestExtractPathFromCommand:
+    @pytest.mark.unit
+    def test_cat_absolute_path(self):
+        assert extract_path_from_command("cat /home/jack/.copilot/settings.json") == "/home/jack/.copilot/settings.json"
+
+    @pytest.mark.unit
+    def test_cat_with_flags(self):
+        assert extract_path_from_command("cat -n /home/jack/.copilot/settings.json") == "/home/jack/.copilot/settings.json"
+
+    @pytest.mark.unit
+    def test_head_command(self):
+        assert extract_path_from_command("head -20 /home/jack/agent-tools/pii-guard/pii_guard/client.py") == "/home/jack/agent-tools/pii-guard/pii_guard/client.py"
+
+    @pytest.mark.unit
+    def test_pipe_returns_none(self):
+        assert extract_path_from_command("cat /home/jack/.copilot/settings.json | grep model") is None
+
+    @pytest.mark.unit
+    def test_chain_returns_none(self):
+        assert extract_path_from_command("cat /tmp/a && cat /tmp/b") is None
+
+    @pytest.mark.unit
+    def test_non_read_command_returns_none(self):
+        assert extract_path_from_command("rm /home/jack/.copilot/settings.json") is None
+
+    @pytest.mark.unit
+    def test_empty_returns_none(self):
+        assert extract_path_from_command("") is None
+
+    @pytest.mark.unit
+    def test_relative_path_returns_none(self):
+        assert extract_path_from_command("cat settings.json") is None
+
+    @pytest.mark.unit
+    def test_trusted_path_should_not_scan(self):
+        path = extract_path_from_command("cat /home/jack/.copilot/settings.json")
+        assert path is not None
+        loc = safe_location_result(path)
+        assert not loc["should_scan"]
+
+    @pytest.mark.unit
+    def test_sensitive_file_under_trusted_root_should_scan(self):
+        path = extract_path_from_command("cat /home/jack/.copilot/.env")
+        assert path is not None
+        loc = safe_location_result(path)
+        assert loc["should_scan"]
 
 
 # ── Redaction ────────────────────────────────────────────────────────────────

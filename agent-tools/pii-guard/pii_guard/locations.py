@@ -23,6 +23,13 @@ TRUSTED_ROOTS: list[str] = [
 ]
 
 _WSL_UNC_PREFIX = "//wsl.localhost/Ubuntu/home/jack"
+
+# Common read-only commands whose first positional arg is a file path.
+_READ_CMD_RE = re.compile(
+    r'^\s*(?:cat|head|tail|less|more|bat|batcat|wc|file|stat|md5sum|sha256sum)'
+    r'\s+(?:-[^\s]*\s+)*'       # skip option flags
+    r'(["\']?)(/[^\s"\'|;&>]+)\1',  # capture quoted or unquoted absolute path
+)
 _WSL_HOME = "/home/jack"
 _SPECKIT_DIRS = {"specs", ".specify"}
 
@@ -117,3 +124,21 @@ def safe_location_result(path: str) -> dict:
         "is_sensitive_file": sensitive,
         "should_scan": should_scan,
     }
+
+
+def extract_path_from_command(command: str) -> str | None:
+    """Extract an absolute file path from a common read command.
+
+    Returns the path if the command is a simple read of a single file,
+    e.g. ``cat /home/jack/.copilot/settings.json``.  Returns None for
+    pipes, compound commands, or when no path is recognizable.
+    """
+    if not command:
+        return None
+    # Skip compound commands — pipes / chains may transform content
+    if any(ch in command for ch in ("|", "&&", "||", ";")):
+        return None
+    m = _READ_CMD_RE.match(command)
+    if m:
+        return m.group(2)
+    return None
