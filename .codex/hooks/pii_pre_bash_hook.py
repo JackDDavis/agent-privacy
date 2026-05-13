@@ -7,7 +7,7 @@ import sys
 import time
 from pathlib import Path
 
-PII_GUARD_ROOT = Path("/home/jack/agent-tools/pii-guard")
+PII_GUARD_ROOT = Path("/home/jack/privacy-filter/agent-tools/pii-guard")
 if str(PII_GUARD_ROOT) not in sys.path:
     sys.path.insert(0, str(PII_GUARD_ROOT))
 
