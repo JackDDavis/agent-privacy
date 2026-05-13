@@ -360,6 +360,12 @@ class TestSafeLocation:
         assert result["should_scan"] is False
 
     @pytest.mark.unit
+    def test_wsl_unc_specs_path_is_not_distro_specific(self):
+        result = safe_location_result(r"\\wsl.localhost\Debian\home\jack\specs\001-pii-guard-rehardening\plan.md")
+        assert result["is_trusted_root"] is True
+        assert result["should_scan"] is False
+
+    @pytest.mark.unit
     def test_specify_path_is_trusted(self):
         result = safe_location_result("/home/jack/CareerMCP/.specify/scripts/bash/setup-plan.sh")
         assert result["is_trusted_root"] is True
@@ -408,6 +414,27 @@ class TestSafeLocation:
     def test_secret_span_inside_wsl_unc_trusted_path_is_not_high_risk(self):
         text = (
             r"/speckit-specify  \\wsl.localhost\Ubuntu\home\jack\.copilot"
+            r"\session-state\196983a7-675b-4bba-862a-5c88588c923c\plan.md"
+        )
+        start = text.index("196983a7")
+        data = {
+            "original": text,
+            "safe_path_ranges": [{"start": 0, "end": 16}],
+            "spans": [{
+                "entity_group": "secret",
+                "score": 0.99,
+                "word": "196983a7-675b-4bba-862a-5c88588c923",
+                "start": start,
+                "end": start + 35,
+            }],
+        }
+        assert not has_high_risk_spans(data)
+        assert classify(text, data) == RiskLevel.None_
+
+    @pytest.mark.unit
+    def test_secret_span_inside_wsl_unc_trusted_path_is_not_distro_specific(self):
+        text = (
+            r"/speckit-specify  \\wsl.localhost\Debian\home\jack\.copilot"
             r"\session-state\196983a7-675b-4bba-862a-5c88588c923c\plan.md"
         )
         start = text.index("196983a7")

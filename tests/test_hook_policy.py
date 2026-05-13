@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 import subprocess
 import unittest
 from unittest.mock import MagicMock, patch, mock_open
@@ -354,7 +355,7 @@ class HookPolicyTests(unittest.TestCase):
         result = route_to_local_agent(OPENCLAW_DEFAULT, self._make_request())
         self.assertEqual(result, "Agent reply")
         cmd = mock_run.call_args.args[0]
-        self.assertEqual(cmd[0], str(hook_policy.OPENCLAW_WSL_BIN))
+        self.assertEqual(Path(cmd[0]).name, "openclaw")
         self.assertIn("--json", cmd)
         self.assertIn("--timeout", cmd)
         self.assertEqual(mock_run.call_args.kwargs["timeout"], 135)

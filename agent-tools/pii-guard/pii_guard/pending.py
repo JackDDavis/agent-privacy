@@ -42,30 +42,32 @@ def save_pending_prompt(
     prompt: str,
     redacted: str | None = None,
     risk_level: str = "Medium",
-) -> Path:
-    """Persist a blocked prompt locally for a later route selection."""
+) -> Path | None:
+    """Persist a blocked prompt locally for a later route selection.
+
+    Returns the path on success, or None when local state cannot be written.
+    Prompt hooks must remain fail-open/fail-safe if the host sandbox makes the
+    state directory read-only.
+    """
     path = _pending_path(agent)
-    path.parent.mkdir(parents=True, exist_ok=True)
     try:
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.parent.chmod(0o700)
-    except OSError:
-        pass
-    payload = {
-        "agent": agent,
-        "decision_id": decision_id,
-        "prompt": prompt,
-        "redacted": redacted,
-        "risk_level": risk_level,
-        "created_at": time.time(),
-    }
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(payload), encoding="utf-8")
-    try:
+        payload = {
+            "agent": agent,
+            "decision_id": decision_id,
+            "prompt": prompt,
+            "redacted": redacted,
+            "risk_level": risk_level,
+            "created_at": time.time(),
+        }
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(payload), encoding="utf-8")
         tmp.chmod(0o600)
+        os.replace(tmp, path)
+        return path
     except OSError:
-        pass
-    os.replace(tmp, path)
-    return path
+        return None
 
 
 def load_pending_prompt(agent: str) -> tuple[dict, Path] | None:

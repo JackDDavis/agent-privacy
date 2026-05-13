@@ -142,16 +142,16 @@ Set `PRIVACY_INJECTION_BLOCK=1` to replace the content entirely instead of banne
 
 ```bash
 # Full library suite (no network required)
-/home/jack/.venvs/shared-tools/bin/pytest agent-tools/pii-guard/tests/ -v
+python -m pytest agent-tools/pii-guard/tests/ -v
 
 # Just unit tests
-/home/jack/.venvs/shared-tools/bin/pytest agent-tools/pii-guard/tests/ -m unit -v
+python -m pytest agent-tools/pii-guard/tests/ -m unit -v
 
 # Existing Copilot hook tests
-/home/jack/.venvs/shared-tools/bin/pytest ~/.copilot/hooks/tests/ -v
+python -m pytest ~/.copilot/hooks/tests/ -v
 
 # Integration tests (requires live filter service)
-/home/jack/.venvs/shared-tools/bin/pytest agent-tools/pii-guard/tests/ -m integration -v
+python -m pytest agent-tools/pii-guard/tests/ -m integration -v
 ```
 
 ---
@@ -192,4 +192,3 @@ Set `PRIVACY_INJECTION_BLOCK=1` to replace the content entirely instead of banne
 - **SC-004 injection scoping** — `mcp__outlook-read-email` triggers the scan; `Read` of a local file with identical injection text does not.
 - **SC-005 CLI under 3 s on 10k entries** — verified via `test_decisions_cli.py::test_decisions_cli_stats`.
 - **SC-006 concurrent log integrity** — 10 worker processes × 20 writes produce 200 parseable JSONL lines.
-

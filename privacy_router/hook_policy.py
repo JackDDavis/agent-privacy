@@ -92,9 +92,9 @@ OPENCLAW_COMMANDS = (
     ("openclaw", "sessions"),
 )
 
-OPENCLAW_WSL_BIN = Path.home() / ".npm-global" / "bin" / "openclaw"
+OPENCLAW_BIN = shutil.which("openclaw") or "openclaw"
 OPENCLAW_DEFAULT = LocalAgentConfig(
-    command=[str(OPENCLAW_WSL_BIN), "agent", "--agent", "main"],
+    command=[OPENCLAW_BIN, "agent", "--agent", "main"],
     message_flag="--message",
     use_json=True,
     timeout=120,
@@ -602,9 +602,6 @@ def _resolve_agent_command(command: list[str]) -> list[str]:
     executable = command[0]
     if Path(executable).name != "openclaw":
         return command
-
-    if OPENCLAW_WSL_BIN.exists():
-        return [str(OPENCLAW_WSL_BIN), *command[1:]]
 
     discovered = shutil.which("openclaw")
     if discovered:

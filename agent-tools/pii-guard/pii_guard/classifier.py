@@ -6,6 +6,7 @@ RiskLevel. High always beats Medium beats Low beats None.
 from __future__ import annotations
 
 import enum
+from pathlib import Path
 import re
 
 from pii_guard.locations import safe_location_result
@@ -176,11 +177,12 @@ _SESSION_RESUME_RE = re.compile(
     r'^\s*(?:resume\s+session|codex\s+resume)\s+\S+',
     re.IGNORECASE,
 )
+_HOME_CONTEXT = re.escape(str(Path.home()))
 _LOCAL_PATH_CONTEXT_RE = re.compile(
     r'(?:'
-    r'\\\\wsl\.localhost\\Ubuntu\\home\\jack\\[^\s<>"\')\]]+'
+    r'\\\\wsl\.localhost\\[^\\\s]+\\home\\[^\\\s]+\\[^\s<>"\')\]]+'
     r'|'
-    r'/home/jack/[^\s<>"\')\]]+'
+    rf'{_HOME_CONTEXT}/[^\s<>"\')\]]+'
     r'|'
     r'(?:\./)?(?:specs|\.specify)/[^\s<>"\')\]]+'
     r')',

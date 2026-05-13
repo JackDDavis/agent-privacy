@@ -6,24 +6,27 @@ unless the file matches a known sensitive pattern.
 from __future__ import annotations
 
 import os
+from pathlib import Path
 import re
+
+_HOME = str(Path.home())
 
 # Trusted operational roots — read-only inspection of these paths is exempt
 # from routine PII scanning.
 TRUSTED_ROOTS: list[str] = [
-    "/home/jack/.codex/",
-    "/home/jack/.copilot/",
-    "/home/jack/.claude/",
-    "/home/jack/.openclaw/",
-    "/home/jack/.agents/",
-    "/home/jack/.local/state/",
-    "/home/jack/agent-tools/",
-    "/home/jack/privacy_router/",
-    "/home/jack/docs/",
-    "/home/jack/.venvs/",
+    f"{_HOME}/.codex/",
+    f"{_HOME}/.copilot/",
+    f"{_HOME}/.claude/",
+    f"{_HOME}/.openclaw/",
+    f"{_HOME}/.agents/",
+    f"{_HOME}/.local/state/",
+    f"{_HOME}/agent-tools/",
+    f"{_HOME}/privacy_router/",
+    f"{_HOME}/docs/",
+    f"{_HOME}/.venvs/",
 ]
 
-_WSL_UNC_PREFIX = "//wsl.localhost/Ubuntu/home/jack"
+_WSL_UNC_HOME_RE = re.compile(r"^//wsl\.localhost/[^/]+/home/([^/]+)(?=/|$)")
 
 # Common read-only commands whose first positional arg is a file path.
 _READ_CMD_RE = re.compile(
@@ -31,7 +34,6 @@ _READ_CMD_RE = re.compile(
     r'\s+(?:-[^\s]*\s+)*'       # skip option flags
     r'(["\']?)(/[^\s"\'|;&>]+)\1',  # capture quoted or unquoted absolute path
 )
-_WSL_HOME = "/home/jack"
 _SPECKIT_DIRS = {"specs", ".specify"}
 
 # Filenames and patterns that are always scanned even under trusted roots
@@ -55,7 +57,7 @@ def is_trusted_read(path: str) -> bool:
     """Return True if path is under a trusted operational root.
 
     Uses exact prefix matching to prevent path-traversal false positives
-    (e.g. /home/jack/.codex_backup/ must not match /home/jack/.codex/).
+    (e.g. /home/user/.codex_backup/ must not match /home/user/.codex/).
     """
     normalized = _normalize_path(path) + "/"
     for root in TRUSTED_ROOTS:
@@ -70,8 +72,11 @@ def is_trusted_read(path: str) -> bool:
 def _normalize_path(path: str) -> str:
     """Normalize WSL-native and Windows UNC spellings to one comparison form."""
     normalized = os.path.normpath(path.replace("\\", "/"))
-    if normalized.startswith(_WSL_UNC_PREFIX):
-        return _WSL_HOME + normalized[len(_WSL_UNC_PREFIX):]
+    match = _WSL_UNC_HOME_RE.match(normalized)
+    if match:
+        user = match.group(1)
+        prefix = match.group(0)
+        return f"/home/{user}" + normalized[len(prefix):]
     return normalized
 
 
@@ -131,7 +136,7 @@ def extract_path_from_command(command: str) -> str | None:
     """Extract an absolute file path from a common read command.
 
     Returns the path if the command is a simple read of a single file,
-    e.g. ``cat /home/jack/.copilot/settings.json``.  Returns None for
+    e.g. ``cat /home/user/.copilot/settings.json``.  Returns None for
     pipes, compound commands, or when no path is recognizable.
     """
     if not command:
