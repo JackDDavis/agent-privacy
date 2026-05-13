@@ -608,8 +608,8 @@ def test_allow_prefix_bypasses_scan(capsys):
 
 
 @pytest.mark.unit
-def test_low_risk_name_denied(capsys):
-    """Name detected → denied with low-risk message."""
+def test_low_risk_name_allowed_on_copilot(capsys):
+    """Name detected → allowed on Copilot (Low risk is non-blocking per contracts.py)."""
     with patch("pii_prompt_hook.filter_text", return_value={
         "changed": False, "spans": [
             {"entity_group": "private_person", "score": 0.92, "word": "John", "start": 0, "end": 4},
@@ -617,9 +617,8 @@ def test_low_risk_name_denied(capsys):
     }):
         output, code = run_prompt_hook(make_payload("John needs a refund"), capsys)
 
-    assert output["handled"] is True
-    assert "Name detected" in output["responseContent"]
-    assert "1:" in output["responseContent"]
+    assert code == 0
+    assert output is None  # Low risk is non-blocking on Copilot
 
 
 # ─── Integration tests (real /filter endpoint) ────────────────────────────────

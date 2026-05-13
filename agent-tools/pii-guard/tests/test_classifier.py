@@ -6,6 +6,7 @@ from pii_guard.classifier import (
     has_high_risk_spans, has_redactable_pii, has_low_risk_pii, has_real_secrets,
     low_risk_words, is_allow_prefix, strip_allow_prefix,
     is_slash_command, strip_slash_command, is_session_resume,
+    is_benign_account_number_span,
 )
 from pii_guard.locations import is_trusted_read, is_sensitive_file, safe_location_result, extract_path_from_command
 from pii_guard.redaction import safe_redacted, heuristic_redacted, repair_placeholder
@@ -490,6 +491,55 @@ class TestExtractPathFromCommand:
         assert path is not None
         loc = safe_location_result(path)
         assert loc["should_scan"]
+
+
+# ── Benign account number spans ──────────────────────────────────────────────
+
+class TestBenignAccountNumber:
+    @pytest.mark.unit
+    def test_uuid_without_hyphens_is_benign(self):
+        span = {"entity_group": "account_number", "word": "2cf5e04889854270b6a199166f3b6db4"}
+        assert is_benign_account_number_span(span)
+
+    @pytest.mark.unit
+    def test_uuid_with_hyphens_is_benign(self):
+        span = {"entity_group": "account_number", "word": "2cf5e048-8985-4270-b6a1-99166f3b6db4"}
+        assert is_benign_account_number_span(span)
+
+    @pytest.mark.unit
+    def test_sha256_prefix_is_benign(self):
+        span = {"entity_group": "account_number", "word": "fd3535b21dd03352"}
+        assert is_benign_account_number_span(span)
+
+    @pytest.mark.unit
+    def test_all_digit_string_is_not_benign(self):
+        span = {"entity_group": "account_number", "word": "12345678"}
+        assert not is_benign_account_number_span(span)
+
+    @pytest.mark.unit
+    def test_short_hex_is_not_benign(self):
+        span = {"entity_group": "account_number", "word": "abcd1234"}
+        assert not is_benign_account_number_span(span)
+
+    @pytest.mark.unit
+    def test_wrong_entity_group_not_benign(self):
+        span = {"entity_group": "secret", "word": "2cf5e04889854270b6a199166f3b6db4"}
+        assert not is_benign_account_number_span(span)
+
+    @pytest.mark.unit
+    def test_uuid_spans_not_high_risk(self):
+        data = {"spans": [
+            {"entity_group": "account_number", "score": 0.95, "word": "2cf5e04889854270b6a199166f3b6db4", "start": 0, "end": 32},
+            {"entity_group": "account_number", "score": 0.90, "word": "fd3535b21dd03352", "start": 50, "end": 66},
+        ]}
+        assert not has_high_risk_spans(data)
+
+    @pytest.mark.unit
+    def test_real_account_number_still_high_risk(self):
+        data = {"spans": [
+            {"entity_group": "account_number", "score": 0.95, "word": "9876543210", "start": 0, "end": 10},
+        ]}
+        assert has_high_risk_spans(data)
 
 
 # ── Redaction ────────────────────────────────────────────────────────────────

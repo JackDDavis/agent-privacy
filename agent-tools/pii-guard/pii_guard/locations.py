@@ -16,6 +16,7 @@ TRUSTED_ROOTS: list[str] = [
     "/home/jack/.claude/",
     "/home/jack/.openclaw/",
     "/home/jack/.agents/",
+    "/home/jack/.local/state/",
     "/home/jack/agent-tools/",
     "/home/jack/privacy_router/",
     "/home/jack/docs/",

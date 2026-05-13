@@ -102,6 +102,11 @@ _BENIGN_LOW_RISK_WORDS = {
 
 _SSN_RE = re.compile(r'\b\d{3}-\d{2}-\d{4}\b')
 _GIT_SHA_RE = re.compile(r'\b[0-9a-f]{40}\b')
+_UUID_RE = re.compile(
+    r'\b[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}\b',
+    re.IGNORECASE,
+)
+_HEX_HASH_RE = re.compile(r'\b(?=[0-9a-f]*[a-f])[0-9a-f]{16,64}\b')
 _PHONE_RE = re.compile(r'(?<!\w)(?:\+?1[-.\s]?)?(?:\(?\d{3}\)?[-.\s]?)\d{3}[-.\s]?\d{4}(?!\w)')
 _EMAIL_RE = re.compile(r'\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b', re.IGNORECASE)
 _ADDRESS_RE = re.compile(
@@ -227,6 +232,21 @@ def is_benign_address_span(span: dict, data: dict | None = None) -> bool:
     )
 
 
+def is_benign_account_number_span(span: dict) -> bool:
+    """Return True for UUIDs and hex hashes misclassified as account numbers.
+
+    Developer tool output is full of UUIDs (decision IDs, correlation tokens)
+    and hex digests (SHA-256 prefixes, content hashes) that the NLP model
+    flags as ``account_number``.  These are not real account numbers.
+    """
+    if span.get("entity_group") != "account_number":
+        return False
+    word = (span.get("word") or "").strip()
+    if not word:
+        return False
+    return bool(_UUID_RE.fullmatch(word) or _HEX_HASH_RE.fullmatch(word))
+
+
 def _is_span_in_windows_drive_context(span: dict, data: dict) -> bool:
     start = span.get("start")
     end = span.get("end")
@@ -312,6 +332,7 @@ def has_high_risk_spans(data: dict, min_score: float = 0.7) -> bool:
         and not is_span_in_safe_path(s, data)
         and not is_span_in_github_repo_context(s, data)
         and not is_span_in_benign_public_url_context(s, data)
+        and not is_benign_account_number_span(s)
         for s in data.get("spans", [])
     )
 
@@ -354,6 +375,8 @@ def has_real_secrets(data: dict, min_score: float = 0.7) -> bool:
         if s.get("score", 0) < min_score:
             continue
         if is_span_in_safe_path(s, data):
+            continue
+        if is_benign_account_number_span(s):
             continue
         if _GIT_SHA_RE.fullmatch(s.get("word", "").strip()):
             continue
