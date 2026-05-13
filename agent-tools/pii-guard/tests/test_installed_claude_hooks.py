@@ -72,8 +72,11 @@ class TestClaudePromptHook:
         data = {"spans": [{"entity_group": "private_person", "score": 0.9, "word": "Alice"}]}
         mock_ft = MagicMock(return_value=data)
         resp, code = _run_hook(prompt_hook, {"prompt": "Ask Alice"}, capsys, filter_mock=mock_ft)
+        # Non-blocking after HANDOFF_EVALUATION fix: emits additionalContext, not a block.
         assert resp is not None
-        assert "1:" in resp["reason"]
+        assert "decision" not in resp
+        assert resp["hookSpecificOutput"]["hookEventName"] == "UserPromptSubmit"
+        assert "Alice" in resp["hookSpecificOutput"]["additionalContext"]
 
     @pytest.mark.unit
     def test_prompt_secret_high(self, capsys):

@@ -136,8 +136,23 @@ def build_claude_response(
         if risk_level == RiskLevel.Medium:
             return {"decision": "block", "reason": _medium_stop_reason(data, text)}
         if risk_level == RiskLevel.Low:
-            reason = _low_risk_stop_reason(data)
-            return {"decision": "block", "reason": reason}
+            # Non-blocking guidance via additionalContext (mirrors Codex behavior).
+            # See HANDOFF_EVALUATION.md: blocking Low caused 11 false-positive
+            # blocks on Claude during evaluation window.
+            words = low_risk_words(data) if data else []
+            detected = ", ".join(f'"{w}"' for w in words) if words else "a name"
+            return {
+                "hookSpecificOutput": {
+                    "hookEventName": "UserPromptSubmit",
+                    "additionalContext": (
+                        f"[PII GUARD] The user's message contains a name: {detected}. "
+                        "Before proceeding with the task, ask the user to choose:\n"
+                        "  1  Proceed with the name included\n"
+                        f"  2  Edit the message and resend prefixed with \"{ALLOW_PREFIX}\" to skip this check\n"
+                        "Wait for their numbered reply before continuing."
+                    ),
+                }
+            }
     else:
         if risk_level >= RiskLevel.Medium:
             reason = _high_block_reason() if risk_level == RiskLevel.High else _medium_stop_reason(data, text)
@@ -173,11 +188,14 @@ def build_copilot_response(
                 "responseContent": _medium_stop_reason(data, text),
             }
         if risk_level == RiskLevel.Low:
-            return {
-                "handled": True,
-                "handledBy": "pii-guard",
-                "responseContent": _low_risk_stop_reason(data),
-            }
+            # Non-blocking on Copilot: there's no inline-guidance channel
+            # equivalent to Claude's additionalContext on userPromptSubmitted.
+            # Returning None lets the prompt through; the agent runtime sees
+            # no PII response. The audit log still records action="allow"
+            # with risk_level="Low" so we can monitor false-positive rates.
+            # See HANDOFF_EVALUATION.md: blocking Low caused 16 false-positive
+            # blocks on Copilot during evaluation window.
+            return None
     else:
         if risk_level >= RiskLevel.Medium:
             reason = _high_block_reason() if risk_level == RiskLevel.High else _medium_stop_reason(data, text)

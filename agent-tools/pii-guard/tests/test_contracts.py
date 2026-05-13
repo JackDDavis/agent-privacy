@@ -68,10 +68,14 @@ class TestClaudeResponse:
         assert resp["decision"] == "block"
 
     @pytest.mark.unit
-    def test_low_prompt_includes_allow_prefix(self):
+    def test_low_prompt_uses_additional_context(self):
         data = {"spans": [{"entity_group": "private_person", "score": 0.9, "word": "Bob"}]}
         resp = build_claude_response(RiskLevel.Low, data=data, hook_type="prompt")
-        assert "1:" in resp["reason"]
+        # Non-blocking: hookSpecificOutput with additionalContext (no "decision":"block")
+        assert "decision" not in resp
+        assert resp["hookSpecificOutput"]["hookEventName"] == "UserPromptSubmit"
+        assert "Bob" in resp["hookSpecificOutput"]["additionalContext"]
+        assert "1:" in resp["hookSpecificOutput"]["additionalContext"]
 
     @pytest.mark.unit
     def test_high_tool_blocks(self):
@@ -91,10 +95,12 @@ class TestCopilotResponse:
         assert resp["handledBy"] == "pii-guard"
 
     @pytest.mark.unit
-    def test_low_prompt_includes_allow_prefix(self):
+    def test_low_prompt_passes_through(self):
+        # Non-blocking: Copilot has no inline-guidance channel, so Low → None
+        # which lets the prompt through. Audit log still records risk_level=Low.
         data = {"spans": [{"entity_group": "private_person", "score": 0.9, "word": "Eve"}]}
         resp = build_copilot_response(RiskLevel.Low, data=data, hook_type="prompt")
-        assert "1:" in resp["responseContent"]
+        assert resp is None
 
     @pytest.mark.unit
     def test_high_tool_blocks(self):

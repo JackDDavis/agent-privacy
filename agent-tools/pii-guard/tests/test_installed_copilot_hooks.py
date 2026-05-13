@@ -79,11 +79,12 @@ class TestCopilotPromptHook:
 
     @pytest.mark.unit
     def test_prompt_name_low(self, capsys):
+        # Non-blocking after HANDOFF_EVALUATION fix: Copilot Low returns no response,
+        # letting the prompt pass through. The audit log still records risk_level=Low.
         data = {"spans": [{"entity_group": "private_person", "score": 0.9, "word": "Bob"}]}
         mock_ft = MagicMock(return_value=data)
         resp, code = _run_hook(prompt_hook, {"prompt": "Ask Bob"}, capsys, filter_mock=mock_ft)
-        assert resp is not None
-        assert "1:" in resp["responseContent"]
+        assert resp is None
 
     @pytest.mark.unit
     def test_prompt_secret_high(self, capsys):
