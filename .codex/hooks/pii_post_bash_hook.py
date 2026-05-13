@@ -1,7 +1,13 @@
 #!/home/jack/.venvs/shared-tools/bin/python
-"""Codex PostToolUse hook — thin adapter with CRUD gating, safe-location, and fail-closed."""
+"""Codex PostToolUse hook — thin adapter with CRUD gating, safe-location, fail-closed.
+
+Adds detect-secrets line redaction and prompt-injection banner for untrusted
+sources (Outlook MCP / web_fetch / gh).
+"""
 import json
+import os
 import sys
+import time
 from pathlib import Path
 
 PII_GUARD_ROOT = Path("/home/jack/agent-tools/pii-guard")
@@ -16,18 +22,18 @@ try:
     from pii_guard.client import filter_text, TIMEOUT_OUTPUT, MAX_SCAN_BYTES
     from pii_guard.locations import safe_location_result
     from pii_guard.contracts import build_warn_response, build_block_response
+    from pii_guard.hook_runtime import (
+        emit_audit,
+        maybe_inject_banner,
+        redact_secrets_in_output,
+        resolve_decision_id,
+    )
 except Exception:
-    classify_crud = None
-    CRUDClass = None
-    has_ssn = None
-    has_private_key = None
-    has_credential_url = None
     filter_text = None
     TIMEOUT_OUTPUT = 10
     MAX_SCAN_BYTES = 50000
-    safe_location_result = None
-    build_warn_response = None
-    build_block_response = None
+
+AGENT = "codex"
 
 
 def _extract_output(payload: dict) -> str:
@@ -44,40 +50,77 @@ def _extract_path(payload: dict) -> str | None:
     return None
 
 
+def _extract_command(payload: dict) -> str:
+    tool_input = payload.get("tool_input") or {}
+    if isinstance(tool_input, dict):
+        return tool_input.get("command", "") or ""
+    return str(tool_input or "")
+
+
 def main() -> int:
-    if filter_text is None or classify_crud is None:
+    if filter_text is None:
         return 0
 
+    t0 = time.perf_counter()
     try:
         payload = json.load(sys.stdin)
+        decision_id = resolve_decision_id(os.getppid())
 
-        # CRUD gating
         tool_name = payload.get("toolName") or payload.get("tool_name") or ""
         crud = classify_crud("PostToolUse", tool_name)
         if crud in (CRUDClass.Write, CRUDClass.Generate):
-            return 0  # no scan needed
+            emit_audit(decision_id=decision_id, agent=AGENT, hook_event="post_bash",
+                       content="", t0=t0, tool_name=tool_name,
+                       matched_policy="crud_skip")
+            return 0
 
         output = _extract_output(payload)
         if not output:
+            emit_audit(decision_id=decision_id, agent=AGENT, hook_event="post_bash",
+                       content="", t0=t0, tool_name=tool_name,
+                       matched_policy="empty")
             return 0
 
-        # Safe-location check for read operations
         path = _extract_path(payload)
-        if path and safe_location_result is not None:
+        if path:
             loc = safe_location_result(path)
             if not loc["should_scan"]:
+                emit_audit(decision_id=decision_id, agent=AGENT, hook_event="post_bash",
+                           content=output, t0=t0, tool_name=tool_name,
+                           matched_policy="safe_path")
                 return 0
 
-        # Deterministic high-risk pre-check
+        command = _extract_command(payload)
+
+        # ── Secret redaction ────────────────────────────────────────────────
+        redacted_output, sec_scanners = redact_secrets_in_output(output, command=command)
+        if sec_scanners:
+            reason = "[PII GUARD: credential redacted from tool output]"
+            print(json.dumps({
+                "decision": "block",
+                "reason": reason + "\n\n" + redacted_output,
+            }))
+            emit_audit(decision_id=decision_id, agent=AGENT, hook_event="post_bash",
+                       content=output, t0=t0, tool_name=tool_name,
+                       risk_level="High", action="redact",
+                       matched_policy="secrets", reason=reason,
+                       scanners=sec_scanners)
+            return 0
+
         has_deterministic_high = has_ssn(output) or has_private_key(output) or has_credential_url(output)
 
         data = filter_text(output[:MAX_SCAN_BYTES], timeout=TIMEOUT_OUTPUT)
         if data is None:
-            # Fail-closed: no raw content in response
             if has_deterministic_high:
                 print(json.dumps(build_block_response("codex")))
+                action, matched = "block", "degraded:high"
             else:
                 print(json.dumps(build_warn_response("codex")))
+                action, matched = "warn", "degraded"
+            emit_audit(decision_id=decision_id, agent=AGENT, hook_event="post_bash",
+                       content=output, t0=t0, tool_name=tool_name,
+                       action=action, matched_policy=matched,
+                       reason="filter unavailable", degraded=True)
             return 0
 
         if data.get("changed"):
@@ -88,6 +131,25 @@ def main() -> int:
                 "decision": "block",
                 "reason": "[PII GUARD: sensitive content redacted]\n\n" + redacted + suffix,
             }))
+            emit_audit(decision_id=decision_id, agent=AGENT, hook_event="post_bash",
+                       content=output, t0=t0, tool_name=tool_name,
+                       risk_level="High", action="redact",
+                       matched_policy="pii:redacted")
+            return 0
+
+        # ── Injection check ─────────────────────────────────────────────────
+        final_output, inj_scanners, degraded = maybe_inject_banner(
+            output, tool_name=tool_name, command=command,
+        )
+        action = "allow"
+        matched = "clean"
+        if final_output != output:
+            print(json.dumps({"decision": "block", "reason": final_output}))
+            action, matched = "warn", "injection"
+        emit_audit(decision_id=decision_id, agent=AGENT, hook_event="post_bash",
+                   content=output, t0=t0, tool_name=tool_name,
+                   action=action, matched_policy=matched,
+                   scanners=inj_scanners, degraded=degraded)
     except Exception:
         return 0
     return 0

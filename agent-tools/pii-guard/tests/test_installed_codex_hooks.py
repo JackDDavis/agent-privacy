@@ -72,6 +72,18 @@ class TestCodexPromptHook:
         assert "additionalContext" in resp["hookSpecificOutput"]
 
     @pytest.mark.unit
+    def test_prompt_pronoun_contraction_false_positive_passes(self, capsys):
+        prompt = "iit's truly working, commit and push to a branch in the remote repo"
+        data = {"original": prompt, "spans": [
+            {"entity_group": "private_person", "score": 0.9243, "word": "i", "start": 0, "end": 1},
+            {"entity_group": "private_person", "score": 0.9871, "word": "it's", "start": 1, "end": 5},
+        ]}
+        mock_ft = MagicMock(return_value=data)
+        resp, code = _run_hook(prompt_hook, {"prompt": prompt}, capsys, filter_mock=mock_ft)
+        assert resp is None
+        assert code == 0
+
+    @pytest.mark.unit
     def test_prompt_with_secret_high(self, capsys):
         data = {"spans": [{"entity_group": "secret", "score": 0.9, "word": "sk-abc123"}]}
         mock_ft = MagicMock(return_value=data)

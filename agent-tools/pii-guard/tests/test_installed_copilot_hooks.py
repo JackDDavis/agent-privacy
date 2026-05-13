@@ -162,6 +162,17 @@ class TestCopilotPostBashHook:
         assert resp is None
 
     @pytest.mark.unit
+    def test_trusted_tool_args_path_passes(self, capsys):
+        mock_ft = MagicMock()
+        resp, code = _run_hook(post_bash_hook, {
+            "toolArgs": {"path": "/home/jack/.copilot/session-state/session-id/plan.md"},
+            "toolResult": {"textResultForLlm": "plan content"},
+            "toolName": "view",
+        }, capsys, filter_mock=mock_ft)
+        mock_ft.assert_not_called()
+        assert resp is None
+
+    @pytest.mark.unit
     def test_edit_tool_not_scanned(self, capsys):
         mock_ft = MagicMock()
         resp, code = _run_hook(post_bash_hook, {

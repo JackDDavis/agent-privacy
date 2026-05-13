@@ -133,6 +133,17 @@ class TestModelSpans:
         assert has_low_risk_pii(data)
 
     @pytest.mark.unit
+    def test_pronoun_contraction_name_false_positive_ignored(self):
+        text = "iit's truly working, commit and push to a branch in the remote repo"
+        data = {"original": text, "spans": [
+            {"entity_group": "private_person", "score": 0.9243, "word": "i", "start": 0, "end": 1},
+            {"entity_group": "private_person", "score": 0.9871, "word": "it's", "start": 1, "end": 5},
+        ]}
+        assert not has_low_risk_pii(data)
+        assert low_risk_words(data) == []
+        assert classify(text, data) == RiskLevel.None_
+
+    @pytest.mark.unit
     def test_git_sha_excluded_from_real_secrets(self):
         sha = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2"
         data = {"spans": [{"entity_group": "secret", "score": 0.9, "word": sha}]}
@@ -288,6 +299,12 @@ class TestSafeLocation:
         assert result["should_scan"] is False
 
     @pytest.mark.unit
+    def test_trusted_privacy_router_mirror(self):
+        result = safe_location_result("/home/jack/privacy_router/hook_runner.py")
+        assert result["is_trusted_root"] is True
+        assert result["should_scan"] is False
+
+    @pytest.mark.unit
     def test_sensitive_env_under_trusted(self):
         """Secret file under a trusted root should still be scanned."""
         result = safe_location_result("/home/jack/.codex/.env")
@@ -322,6 +339,107 @@ class TestSafeLocation:
     @pytest.mark.unit
     def test_env_with_suffix(self):
         assert is_sensitive_file("/home/jack/.codex/.env.local")
+
+    @pytest.mark.unit
+    def test_speckit_root_specs_path_is_trusted(self):
+        result = safe_location_result("/home/jack/specs/001-pii-guard-rehardening/plan.md")
+        assert result["is_trusted_root"] is True
+        assert result["should_scan"] is False
+
+    @pytest.mark.unit
+    def test_project_specs_path_is_trusted(self):
+        result = safe_location_result("/home/jack/CareerMCP/specs/002-legacy-data-migration/spec.md")
+        assert result["is_trusted_root"] is True
+        assert result["should_scan"] is False
+
+    @pytest.mark.unit
+    def test_wsl_unc_specs_path_is_trusted(self):
+        result = safe_location_result(r"\\wsl.localhost\Ubuntu\home\jack\specs\001-pii-guard-rehardening\plan.md")
+        assert result["is_trusted_root"] is True
+        assert result["should_scan"] is False
+
+    @pytest.mark.unit
+    def test_specify_path_is_trusted(self):
+        result = safe_location_result("/home/jack/CareerMCP/.specify/scripts/bash/setup-plan.sh")
+        assert result["is_trusted_root"] is True
+        assert result["should_scan"] is False
+
+    @pytest.mark.unit
+    def test_relative_specs_path_is_trusted(self):
+        result = safe_location_result("specs/001-pii-guard-rehardening/spec.md")
+        assert result["is_trusted_root"] is True
+        assert result["should_scan"] is False
+
+    @pytest.mark.unit
+    def test_sensitive_file_under_specs_still_scanned(self):
+        result = safe_location_result("/home/jack/specs/001-pii-guard-rehardening/.env")
+        assert result["is_trusted_root"] is True
+        assert result["is_sensitive_file"] is True
+        assert result["should_scan"] is True
+
+    @pytest.mark.unit
+    def test_leading_space_span_inside_safe_path(self):
+        data = {
+            "original": "read /home/jack/.copilot/session-state/session-id/plan.md",
+            "safe_path_ranges": [{"start": 5, "end": 60}],
+        }
+        span = {"entity_group": "private_url", "score": 0.9, "word": " /home/jack", "start": 4, "end": 15}
+        assert not has_redactable_pii({"spans": [span], **data})
+
+    @pytest.mark.unit
+    def test_secret_span_inside_safe_path_is_not_high_risk(self):
+        data = {
+            "original": "read /home/jack/.copilot/session-state/196983a7-675b-4bba-862a-5c88588c923c/plan.md",
+            "safe_path_ranges": [{"start": 5, "end": 83}],
+            "spans": [{
+                "entity_group": "secret",
+                "score": 0.99,
+                "word": "196983a7-675b-4bba-862a-5c88588c923c/plan",
+                "start": 39,
+                "end": 80,
+            }],
+        }
+        assert not has_high_risk_spans(data)
+        assert not has_real_secrets(data)
+        assert classify(data["original"], data) == RiskLevel.None_
+
+    @pytest.mark.unit
+    def test_secret_span_inside_wsl_unc_trusted_path_is_not_high_risk(self):
+        text = (
+            r"/speckit-specify  \\wsl.localhost\Ubuntu\home\jack\.copilot"
+            r"\session-state\196983a7-675b-4bba-862a-5c88588c923c\plan.md"
+        )
+        start = text.index("196983a7")
+        data = {
+            "original": text,
+            "safe_path_ranges": [{"start": 0, "end": 16}],
+            "spans": [{
+                "entity_group": "secret",
+                "score": 0.99,
+                "word": "196983a7-675b-4bba-862a-5c88588c923",
+                "start": start,
+                "end": start + 35,
+            }],
+        }
+        assert not has_high_risk_spans(data)
+        assert classify(text, data) == RiskLevel.None_
+
+    @pytest.mark.unit
+    def test_secret_span_inside_relative_specs_path_is_not_high_risk(self):
+        text = r"see specs/001-pii-guard-rehardening/196983a7-675b-4bba-862a-5c88588c923c/spec.md"
+        start = text.index("196983a7")
+        data = {
+            "original": text,
+            "spans": [{
+                "entity_group": "secret",
+                "score": 0.99,
+                "word": "196983a7-675b-4bba-862a-5c88588c923",
+                "start": start,
+                "end": start + 35,
+            }],
+        }
+        assert not has_high_risk_spans(data)
+        assert classify(text, data) == RiskLevel.None_
 
 
 # ── Redaction ────────────────────────────────────────────────────────────────
@@ -369,3 +487,29 @@ class TestRedaction:
         result = safe_redacted(data, "original")
         assert result is not None
         assert "...[truncated]" in result
+
+
+# ── Secrets integration (T015) ───────────────────────────────────────────────
+
+class TestSecretsIntegration:
+    def test_secret_in_text_yields_high_risk(self):
+        from pii_guard.classifier import classify, RiskLevel
+        text = "use this key: AKIAIOSFODNN7EXAMPLE for staging"  # pragma: allowlist secret
+        scanners = {}
+        result = classify(text, filter_result=None, scanners=scanners)
+        assert result == RiskLevel.High
+        assert "secrets" in scanners
+        findings = scanners["secrets"]["findings"]
+        assert any(f["type"] == "AWSKeyDetector" for f in findings)
+
+    def test_clean_text_no_secrets_scanner_entry(self):
+        from pii_guard.classifier import classify, RiskLevel
+        scanners = {}
+        result = classify("hello world", filter_result=None, scanners=scanners)
+        assert result == RiskLevel.None_
+        assert "secrets" not in scanners
+
+    def test_metadata_command_helper(self):
+        from pii_guard.classifier import is_metadata_command
+        assert is_metadata_command("git log --oneline") is True
+        assert is_metadata_command("rm -rf /tmp/x") is False

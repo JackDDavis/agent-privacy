@@ -176,6 +176,28 @@ class TestClaudePostBashHook:
         assert resp is None
 
     @pytest.mark.unit
+    def test_trusted_file_path_passes(self, capsys):
+        mock_ft = MagicMock()
+        resp, code = _run_hook(post_bash_hook, {
+            "tool_name": "Read",
+            "tool_input": {"file_path": r"\\wsl.localhost\Ubuntu\home\jack\.copilot\session-state\196983a7-675b-4bba-862a-5c88588c923c\plan.md"},
+            "tool_response": {"output": "plan content"},
+        }, capsys, filter_mock=mock_ft)
+        mock_ft.assert_not_called()
+        assert resp is None
+
+    @pytest.mark.unit
+    def test_relative_specs_file_path_passes(self, capsys):
+        mock_ft = MagicMock()
+        resp, code = _run_hook(post_bash_hook, {
+            "tool_name": "Read",
+            "tool_input": {"file_path": "specs/001-pii-guard-rehardening/spec.md"},
+            "tool_response": {"output": "spec content"},
+        }, capsys, filter_mock=mock_ft)
+        mock_ft.assert_not_called()
+        assert resp is None
+
+    @pytest.mark.unit
     def test_sensitive_env_under_trusted_scanned(self, capsys):
         data = {"spans": [], "changed": False}
         mock_ft = MagicMock(return_value=data)
@@ -195,6 +217,66 @@ class TestClaudePostBashHook:
         }, capsys, filter_mock=mock_ft)
         assert resp is not None
         assert "some output" not in resp.get("stopReason", "")
+
+    @pytest.mark.unit
+    def test_trusted_speckit_setup_bash_output_passes_when_filter_unavailable(self, capsys):
+        mock_ft = MagicMock(return_value=None)
+        resp, code = _run_hook(post_bash_hook, {
+            "tool_name": "Bash",
+            "tool_input": {"command": "bash .specify/scripts/bash/setup-plan.sh --json 2>&1"},
+            "tool_response": {
+                "output": (
+                    "Copied plan template to /home/jack/specs/003-pii-guard-detectors/plan.md\n"
+                    '{"FEATURE_SPEC": "/home/jack/specs/003-pii-guard-detectors/spec.md"}'
+                )
+            },
+        }, capsys, filter_mock=mock_ft)
+        mock_ft.assert_not_called()
+        assert resp is None
+
+    @pytest.mark.unit
+    def test_trusted_speckit_setup_with_high_risk_output_still_blocks_when_filter_unavailable(self, capsys):
+        mock_ft = MagicMock(return_value=None)
+        resp, code = _run_hook(post_bash_hook, {
+            "tool_name": "Bash",
+            "tool_input": {"command": "bash .specify/scripts/bash/setup-plan.sh --json 2>&1"},
+            "tool_response": {"output": "SSN: 123-45-6789"},
+        }, capsys, filter_mock=mock_ft)
+        assert resp is not None
+        assert resp["continue"] is False
+
+    @pytest.mark.unit
+    def test_trusted_privacy_router_read_output_passes_when_filter_unavailable(self, capsys):
+        mock_ft = MagicMock(return_value=None)
+        resp, code = _run_hook(post_bash_hook, {
+            "tool_name": "Bash",
+            "tool_input": {
+                "command": (
+                    "rtk ls /home/jack/privacy_router/ 2>/dev/null && "
+                    "rtk read /home/jack/privacy_router/hook_runner.py 2>/dev/null | head -60 || "
+                    'echo "NOT_FOUND"'
+                )
+            },
+            "tool_response": {
+                "output": (
+                    "hook_runner.py\n"
+                    "CHOICE_BLOCK_MSG = \"[redact] account number: [ACCOUNT_NUMBER]\""
+                )
+            },
+        }, capsys, filter_mock=mock_ft)
+        mock_ft.assert_not_called()
+        assert resp is None
+
+    @pytest.mark.unit
+    def test_trusted_read_command_with_sensitive_path_still_scans(self, capsys):
+        data = {"spans": [], "changed": False}
+        mock_ft = MagicMock(return_value=data)
+        resp, code = _run_hook(post_bash_hook, {
+            "tool_name": "Bash",
+            "tool_input": {"command": "rtk read /home/jack/privacy_router/.env"},
+            "tool_response": {"output": "API_KEY=placeholder"},
+        }, capsys, filter_mock=mock_ft)
+        mock_ft.assert_called_once()
 
     @pytest.mark.unit
     def test_filter_unavailable_high_risk_blocks(self, capsys):

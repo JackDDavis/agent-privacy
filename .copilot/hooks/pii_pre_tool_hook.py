@@ -10,9 +10,15 @@ The flag file is consumed (deleted) on first read so subsequent tools
 in the same turn are not re-blocked.
 """
 import json
+import os
 import sys
 import tempfile
 from pathlib import Path
+
+try:
+    from pii_guard.audit import resolve_decision_id  # noqa: F401  side-effect: ensures token still resolvable
+except Exception:
+    resolve_decision_id = None
 
 _PENDING_DIR = Path(tempfile.gettempdir()) / "copilot_pii_pending"
 _FLAG = _PENDING_DIR / "pii_finding.json"
@@ -32,6 +38,13 @@ def main() -> int:
     try:
         payload = json.load(sys.stdin)
         tool = payload.get("toolName", "?")
+        # Best-effort: keep the turn correlation token warm so post_bash
+        # still observes the same decision_id even if a long gap elapses.
+        if resolve_decision_id is not None:
+            try:
+                resolve_decision_id(os.getppid())
+            except Exception:
+                pass
         _log(f"[preToolUse] fired for tool={tool}, flag exists={_FLAG.exists()}")
         if not _FLAG.exists():
             return 0

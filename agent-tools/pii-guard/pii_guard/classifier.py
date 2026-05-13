@@ -8,6 +8,9 @@ from __future__ import annotations
 import enum
 import re
 
+from pii_guard.locations import safe_location_result
+from pii_guard.secrets import has_secrets, is_metadata_command, scan_secrets
+
 # ── Risk levels ───────────────────────────────────────────────────────────────
 
 class RiskLevel(enum.Enum):
@@ -83,6 +86,16 @@ def classify_crud(hook_event: str, tool_name: str | None = None) -> CRUDClass:
 _HIGH_RISK_GROUPS = {"secret", "account_number"}
 _REDACTABLE_PII_GROUPS = {"private_phone", "private_email", "private_address", "private_url"}
 _LOW_RISK_GROUPS = {"private_person", "private_date"}
+_BENIGN_LOW_RISK_WORDS = {
+    "i",
+    "i'd",
+    "i'll",
+    "i'm",
+    "i've",
+    "im",
+    "it's",
+    "it’s",
+}
 
 
 # ── Deterministic regex patterns ─────────────────────────────────────────────
@@ -143,6 +156,16 @@ _GITHUB_REPO_CONTEXT_RE = re.compile(
 _SLASH_COMMAND_RE = re.compile(r'^\s*/[A-Za-z0-9][A-Za-z0-9_:-]*(?:\s|$)')
 _SESSION_RESUME_RE = re.compile(
     r'^\s*(?:resume\s+session|codex\s+resume)\s+\S+',
+    re.IGNORECASE,
+)
+_LOCAL_PATH_CONTEXT_RE = re.compile(
+    r'(?:'
+    r'\\\\wsl\.localhost\\Ubuntu\\home\\jack\\[^\s<>"\')\]]+'
+    r'|'
+    r'/home/jack/[^\s<>"\')\]]+'
+    r'|'
+    r'(?:\./)?(?:specs|\.specify)/[^\s<>"\')\]]+'
+    r')',
     re.IGNORECASE,
 )
 
@@ -220,14 +243,31 @@ def is_span_in_safe_path(span: dict, data: dict) -> bool:
     """Return True when a detected span is inside a filter-marked filesystem path."""
     start = span.get("start")
     end = span.get("end")
+    original = data.get("original") or ""
     if not isinstance(start, int) or not isinstance(end, int):
         return False
+    if original:
+        span_text = original[start:end]
+        start += len(span_text) - len(span_text.lstrip())
+        end -= len(span_text) - len(span_text.rstrip())
     for safe_range in data.get("safe_path_ranges", []):
         safe_start = safe_range.get("start")
         safe_end = safe_range.get("end")
         if isinstance(safe_start, int) and isinstance(safe_end, int):
             if safe_start <= start and end <= safe_end:
                 return True
+    if original and _span_in_trusted_local_path(original, start, end):
+        return True
+    return False
+
+
+def _span_in_trusted_local_path(original: str, start: int, end: int) -> bool:
+    for match in _LOCAL_PATH_CONTEXT_RE.finditer(original):
+        if not (match.start() <= start and end <= match.end()):
+            continue
+        loc = safe_location_result(match.group(0))
+        if loc["is_trusted_root"] and not loc["is_sensitive_file"]:
+            return True
     return False
 
 
@@ -269,6 +309,7 @@ def has_high_risk_spans(data: dict, min_score: float = 0.7) -> bool:
     return any(
         s.get("entity_group") in _HIGH_RISK_GROUPS
         and s.get("score", 0) >= min_score
+        and not is_span_in_safe_path(s, data)
         and not is_span_in_github_repo_context(s, data)
         and not is_span_in_benign_public_url_context(s, data)
         for s in data.get("spans", [])
@@ -294,8 +335,15 @@ def has_low_risk_pii(data: dict, min_score: float = 0.7) -> bool:
         s.get("entity_group") in _LOW_RISK_GROUPS
         and s.get("score", 0) >= min_score
         and not is_span_in_safe_path(s, data)
+        and not is_benign_low_risk_span(s)
         for s in data.get("spans", [])
     )
+
+
+def is_benign_low_risk_span(span: dict) -> bool:
+    """Return True for pronoun/contraction artifacts misclassified as names."""
+    word = (span.get("word") or "").strip().lower()
+    return span.get("entity_group") == "private_person" and word in _BENIGN_LOW_RISK_WORDS
 
 
 def has_real_secrets(data: dict, min_score: float = 0.7) -> bool:
@@ -304,6 +352,8 @@ def has_real_secrets(data: dict, min_score: float = 0.7) -> bool:
         if s.get("entity_group") not in _HIGH_RISK_GROUPS:
             continue
         if s.get("score", 0) < min_score:
+            continue
+        if is_span_in_safe_path(s, data):
             continue
         if _GIT_SHA_RE.fullmatch(s.get("word", "").strip()):
             continue
@@ -320,6 +370,7 @@ def low_risk_words(data: dict, min_score: float = 0.7) -> list[str]:
             s.get("entity_group") in _LOW_RISK_GROUPS
             and s.get("score", 0) >= min_score
             and not is_span_in_safe_path(s, data)
+            and not is_benign_low_risk_span(s)
         ):
             word = s.get("word", "").strip()
             if word and word not in seen:
@@ -330,10 +381,12 @@ def low_risk_words(data: dict, min_score: float = 0.7) -> list[str]:
 
 # ── Composition: classify() ──────────────────────────────────────────────────
 
-def classify(text: str, filter_result: dict | None = None) -> RiskLevel:
+def classify(text: str, filter_result: dict | None = None, scanners: dict | None = None) -> RiskLevel:
     """Compose deterministic patterns + model spans into a final risk level.
 
     Deterministic patterns are checked first and always win for High risk.
+    If ``scanners`` is provided, per-detector findings are recorded under
+    their canonical keys (``"secrets"`` for credential findings).
     """
     level = RiskLevel.None_
 
@@ -344,6 +397,18 @@ def classify(text: str, filter_result: dict | None = None) -> RiskLevel:
         level = max_risk(level, RiskLevel.High)
     if has_credential_url(text):
         level = max_risk(level, RiskLevel.High)
+
+    # detect-secrets credential scan (local, in-process, never sent over the wire).
+    secret_findings = scan_secrets(text or "")
+    if secret_findings:
+        level = max_risk(level, RiskLevel.High)
+        if scanners is not None:
+            scanners["secrets"] = {
+                "findings": [
+                    {"type": f.type, "line_index": f.line_index}
+                    for f in secret_findings
+                ],
+            }
 
     # Model span analysis (if filter result available)
     if filter_result is not None:

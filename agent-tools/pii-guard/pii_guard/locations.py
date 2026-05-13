@@ -17,9 +17,14 @@ TRUSTED_ROOTS: list[str] = [
     "/home/jack/.openclaw/",
     "/home/jack/.agents/",
     "/home/jack/agent-tools/",
+    "/home/jack/privacy_router/",
     "/home/jack/docs/",
     "/home/jack/.venvs/",
 ]
+
+_WSL_UNC_PREFIX = "//wsl.localhost/Ubuntu/home/jack"
+_WSL_HOME = "/home/jack"
+_SPECKIT_DIRS = {"specs", ".specify"}
 
 # Filenames and patterns that are always scanned even under trusted roots
 _SENSITIVE_FILENAMES: set[str] = {
@@ -44,12 +49,27 @@ def is_trusted_read(path: str) -> bool:
     Uses exact prefix matching to prevent path-traversal false positives
     (e.g. /home/jack/.codex_backup/ must not match /home/jack/.codex/).
     """
-    normalized = os.path.normpath(path) + "/"
+    normalized = _normalize_path(path) + "/"
     for root in TRUSTED_ROOTS:
-        norm_root = os.path.normpath(root) + "/"
+        norm_root = _normalize_path(root) + "/"
         if normalized.startswith(norm_root):
             return True
+    if _is_speckit_path(normalized):
+        return True
     return False
+
+
+def _normalize_path(path: str) -> str:
+    """Normalize WSL-native and Windows UNC spellings to one comparison form."""
+    normalized = os.path.normpath(path.replace("\\", "/"))
+    if normalized.startswith(_WSL_UNC_PREFIX):
+        return _WSL_HOME + normalized[len(_WSL_UNC_PREFIX):]
+    return normalized
+
+
+def _is_speckit_path(normalized_path: str) -> bool:
+    parts = normalized_path.strip("/").split("/")
+    return any(part in _SPECKIT_DIRS for part in parts)
 
 
 def is_sensitive_file(path: str) -> bool:
