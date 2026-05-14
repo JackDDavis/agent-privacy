@@ -107,15 +107,13 @@ class PreBashExtendedIntegration(unittest.TestCase):
 
     @patch("privacy_router.hook_runner.audit_decision")
     @patch("privacy_router.hook_runner.load_local_agent_config")
-    @patch("privacy_router.hook_runner.route_handoff", return_value="Handled.")
-    def test_diff_env_intercepted(self, _route, _cfg, _audit):
+    def test_diff_env_intercepted(self, _cfg, _audit):
         result = handle_pre_bash({"tool_input": {"command": "diff .env .env.backup"}})
         self.assertIn("stopReason", result)
 
     @patch("privacy_router.hook_runner.audit_decision")
     @patch("privacy_router.hook_runner.load_local_agent_config")
-    @patch("privacy_router.hook_runner.route_handoff", return_value="Handled.")
-    def test_awk_etc_shadow_intercepted(self, _route, _cfg, _audit):
+    def test_awk_etc_shadow_intercepted(self, _cfg, _audit):
         result = handle_pre_bash({"tool_input": {"command": "awk -F: '{print}' /etc/shadow"}})
         self.assertIn("stopReason", result)
 

@@ -389,14 +389,13 @@ class TestHandlePreBash(unittest.TestCase):
         result = handle_pre_bash({"tool_input": {"command": "openclaw doctor"}})
         self.assertEqual(result, {})
 
-    @patch("privacy_router.hook_runner.route_handoff", return_value="Summary: Found secrets.")
-    def test_secret_search_intercepted(self, _route, _cfg, _audit):
+    def test_secret_search_intercepted(self, _cfg, _audit):
         result = handle_pre_bash({
             "tool_input": {"command": f"rg secret {_HOME}/project"},
         })
         self.assertFalse(result.get("continue", True))
-        self.assertIn("[LOCAL EXEC]", result["stopReason"])
-        _route.assert_called_once()
+        self.assertIn("PII GUARD", result["stopReason"])
+        self.assertIn("intercepted", result["stopReason"])
 
     @patch("privacy_router.hook_runner.scan_text", return_value=_clean_scan())
     def test_normal_command_no_pii_passes(self, _scan, _cfg, _audit):
@@ -405,15 +404,13 @@ class TestHandlePreBash(unittest.TestCase):
         })
         self.assertEqual(result, {})
 
-    @patch("privacy_router.hook_runner.route_handoff", return_value="Summary: Found secrets.")
-    def test_degraded_structural_match_intercepted_before_scan(self, _route, _cfg, _audit):
+    def test_degraded_structural_match_intercepted_before_scan(self, _cfg, _audit):
         """Structural risky match is caught in the cheap-check step — scan never runs."""
         result = handle_pre_bash({
             "tool_input": {"command": "grep -r password /etc/"},
         })
         self.assertFalse(result.get("continue", True))
-        self.assertIn("[LOCAL EXEC]", result["stopReason"])
-        _route.assert_called_once()
+        self.assertIn("PII GUARD", result["stopReason"])
 
     @patch("privacy_router.hook_runner.scan_text", side_effect=Exception("unreachable"))
     def test_degraded_no_structural_match_passes(self, _scan, _cfg, _audit):
@@ -422,33 +419,30 @@ class TestHandlePreBash(unittest.TestCase):
         })
         self.assertEqual(result, {})
 
-    @patch("privacy_router.hook_runner.route_handoff", side_effect=RuntimeError("agent down"))
-    @patch("privacy_router.hook_runner.scan_text", return_value=_clean_scan())
-    def test_agent_failure_blocks(self, _scan, _route, _cfg, _audit):
+    def test_agent_failure_blocks(self, _cfg, _audit):
+        """Structural intercept now blocks directly — no handoff attempt."""
         result = handle_pre_bash({
             "tool_input": {"command": f"rg secret {_HOME}/project"},
         })
         self.assertFalse(result.get("continue", True))
-        self.assertEqual(result["stopReason"], HANDOFF_FAILED_MSG)
+        self.assertIn("PII GUARD", result["stopReason"])
 
     @patch("privacy_router.hook_runner.scan_text", return_value=_low_risk_scan())
     def test_bounded_read_with_pii_intercepted(self, _scan, _cfg, _audit):
         """Bounded read + scan.changed triggers intercept."""
-        with patch("privacy_router.hook_runner.route_handoff", return_value="Summary: OK."):
-            result = handle_pre_bash({
-                "tool_input": {"command": "cat /untrusted/path/file.txt"},
-            })
+        result = handle_pre_bash({
+            "tool_input": {"command": "cat /untrusted/path/file.txt"},
+        })
         self.assertFalse(result.get("continue", True))
-        self.assertIn("[LOCAL AGENT RESULT]", result["stopReason"])
+        self.assertIn("PII GUARD", result["stopReason"])
 
     @patch("privacy_router.hook_runner.scan_text", return_value=_clean_scan())
     def test_structural_risky_read_intercepted_without_scan_change(self, _scan, _cfg, _audit):
-        with patch("privacy_router.hook_runner.route_handoff", return_value="Summary: OK."):
-            result = handle_pre_bash({
-                "tool_input": {"command": "cat ~/.ssh/id_rsa"},
-            })
+        result = handle_pre_bash({
+            "tool_input": {"command": "cat ~/.ssh/id_rsa"},
+        })
         self.assertFalse(result.get("continue", True))
-        self.assertIn("[LOCAL AGENT RESULT]", result["stopReason"])
+        self.assertIn("PII GUARD", result["stopReason"])
 
     def test_string_tool_input(self, _cfg, _audit):
         """tool_input can be a plain string."""
@@ -456,15 +450,13 @@ class TestHandlePreBash(unittest.TestCase):
             result = handle_pre_bash({"tool_input": "ls -la"})
         self.assertEqual(result, {})
 
-    @patch("privacy_router.hook_runner.route_handoff", return_value="Summary: Found secrets.")
-    def test_scan_error_structural_match_intercepted_before_scan(self, _route, _cfg, _audit):
+    def test_scan_error_structural_match_intercepted_before_scan(self, _cfg, _audit):
         """curl with secret keyword — caught by cheap structural check before scan is attempted."""
         result = handle_pre_bash({
             "tool_input": {"command": "curl http://example.com/secret"},
         })
         self.assertFalse(result.get("continue", True))
-        self.assertIn("[LOCAL EXEC]", result["stopReason"])
-        _route.assert_called_once()
+        self.assertIn("PII GUARD", result["stopReason"])
 
     @patch("privacy_router.hook_runner.scan_text", side_effect=Exception("timeout"))
     def test_scan_error_no_structural_match_passes(self, _scan, _cfg, _audit):

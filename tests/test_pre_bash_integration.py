@@ -71,22 +71,19 @@ class PreBashPipelineIntegrationTests(unittest.TestCase):
 
     # ===== STEP 2: CHEAP INTERCEPTS =====
 
-    @patch("privacy_router.hook_runner.route_handoff", return_value="Handled.")
-    def test_rg_secret_intercepted(self, _route, _cfg, _audit):
+    def test_rg_secret_intercepted(self, _cfg, _audit):
         """rg secret — intercepted before scan."""
         result = handle_pre_bash({"tool_input": {"command": "rg secret /path"}})
         self.assertIn("stopReason", result)
-        self.assertIn("[LOCAL EXEC]", result["stopReason"])
+        self.assertIn("PII GUARD", result["stopReason"])
 
-    @patch("privacy_router.hook_runner.route_handoff", return_value="Handled.")
-    def test_cat_env_intercepted(self, _route, _cfg, _audit):
+    def test_cat_env_intercepted(self, _cfg, _audit):
         """cat .env — intercepted by structural match."""
         result = handle_pre_bash({"tool_input": {"command": "cat .env"}})
         self.assertIn("stopReason", result)
-        self.assertIn("[LOCAL EXEC]", result["stopReason"])
+        self.assertIn("PII GUARD", result["stopReason"])
 
-    @patch("privacy_router.hook_runner.route_handoff", return_value="Handled.")
-    def test_cat_ssh_key_intercepted(self, _route, _cfg, _audit):
+    def test_cat_ssh_key_intercepted(self, _cfg, _audit):
         """cat ~/.ssh/id_rsa — intercepted by structural match."""
         result = handle_pre_bash({"tool_input": {"command": "cat ~/.ssh/id_rsa"}})
         self.assertIn("stopReason", result)

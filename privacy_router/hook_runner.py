@@ -346,10 +346,11 @@ _SECRET_KEYWORD_RE = re.compile(
 
 # Patterns that don't need argument parsing (cat, curl, env vars, find).
 _RISKY_COMMAND_PATTERNS_SIMPLE = [
-    # cat/diff/less/more/awk: match .env (but not .env.example/.env.sample/.env.template/.env.dist),
+    # cat/diff/less/more/awk/source/dot: match .env (but not .env.example/.env.sample/.env.template/.env.dist),
     # .pem, .key, .secret files, and SSH key files (excluding .pub public keys).
+    # source/.  load files into the shell environment — treats them as reads.
     re.compile(
-        r"\b(?:cat|diff|less|more|awk)\b.*(?:"
+        r"(?:\b(?:cat|diff|less|more|awk|source)\b|^\.\s).*(?:"
         r"\.env\b(?!(?:\.[\w]+)*\.(?:example|sample|template|dist)\b)"
         r"|\.(?:pem|key|secret)\b"
         r"|(?:^|/)(id_rsa|id_dsa|id_ed25519|id_ecdsa)(?!\.pub)\b"
@@ -489,24 +490,28 @@ def _structural_risky_match(command: str) -> bool:
     For rg/grep, only matches if the secret keyword appears in the
     search *pattern* argument, not in path arguments.
     """
-    # Check simple patterns first (cat, curl) — regex on full string.
-    # These patterns are safe for compound commands since they match
-    # specific command+file patterns (cat .env, diff .pem, etc.).
-    if any(p.search(command) for p in _RISKY_COMMAND_PATTERNS_SIMPLE):
-        return True
-
-    # For rg/grep: check each sub-command with pattern-aware parsing.
     from privacy_router.hook_policy import (
         _split_compound_command,
         _extract_rg_pattern,
         _extract_rg_e_patterns,
     )
 
+    # Commands that produce text output — their arguments are not executed.
+    _TEXT_OUTPUT_CMDS = {"echo", "printf", "print", "log"}
+
     for sub_cmd in _split_compound_command(command):
         tokens = _normalized_command_tokens(sub_cmd)
         if not tokens:
             continue
         cmd_name = tokens[0]
+
+        # Skip text-output commands — their args are documentation, not execution.
+        if cmd_name in _TEXT_OUTPUT_CMDS:
+            continue
+
+        # Check simple patterns (cat .env, curl auth, etc.) per sub-command.
+        if any(p.search(sub_cmd) for p in _RISKY_COMMAND_PATTERNS_SIMPLE):
+            return True
 
         if cmd_name == "rg":
             e_patterns = _extract_rg_e_patterns(sub_cmd)
@@ -608,31 +613,25 @@ def _is_single_metadata_command(command: str) -> bool:
 
 
 def _intercept_via_handoff(command: str) -> dict:
-    """Route a pre-bash intercept through the handoff router and return a hook response."""
-    request = HandoffRequest(
-        source="bash_command",
-        command=command,
-        content=command,
-        reason="Pre-execution intercept of potentially risky command.",
-    )
+    """Block a pre-bash command that was structurally identified as risky.
+
+    Returns a block response immediately without attempting handoff —
+    the command hasn't executed yet so there's no output to summarize.
+    """
     _intercept_decision = PolicyDecisionResponse(
         action=HookAction.HANDOFF,
         matched_policy="bash_command_intercept",
         reason="Pre-execution intercept of potentially risky command.",
     )
-    route = classify_handoff_task(
-        request.source, request.command, _intercept_decision.matched_policy, _intercept_decision.risk_level
-    )
-    audit_decision("pre_bash", _intercept_decision, command=command, metadata={"handoff_route": route.value})
-    try:
-        raw = route_handoff(request, _intercept_decision)
-        result = shape_return_payload(raw)
-        return {
-            "continue": False,
-            "stopReason": f"[LOCAL EXEC]\n\n{_format_handoff_result(result)}",
-        }
-    except RuntimeError:
-        return {"continue": False, "stopReason": HANDOFF_FAILED_MSG}
+    audit_decision("pre_bash", _intercept_decision, command=command)
+    return {
+        "continue": False,
+        "stopReason": (
+            "[PII GUARD] Command intercepted — may read sensitive content.\n\n"
+            f"Command: {command}\n\n"
+            "If this is safe, re-run with [allow] prefix or modify the command."
+        ),
+    }
 
 
 def handle_pre_bash(payload: dict) -> dict:

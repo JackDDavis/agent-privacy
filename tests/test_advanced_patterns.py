@@ -168,8 +168,7 @@ class IntegrationTests(unittest.TestCase):
 
     @patch("privacy_router.hook_runner.audit_decision")
     @patch("privacy_router.hook_runner.load_local_agent_config")
-    @patch("privacy_router.hook_runner.route_handoff", return_value="Handled.")
-    def test_inline_secret_intercepted(self, _route, _cfg, _audit):
+    def test_inline_secret_intercepted(self, _cfg, _audit):
         result = handle_pre_bash({
             "tool_input": {"command": "API_KEY=sk-abc123 python app.py"}
         })
@@ -177,8 +176,7 @@ class IntegrationTests(unittest.TestCase):
 
     @patch("privacy_router.hook_runner.audit_decision")
     @patch("privacy_router.hook_runner.load_local_agent_config")
-    @patch("privacy_router.hook_runner.route_handoff", return_value="Handled.")
-    def test_find_exec_env_intercepted(self, _route, _cfg, _audit):
+    def test_find_exec_env_intercepted(self, _cfg, _audit):
         result = handle_pre_bash({
             "tool_input": {"command": 'find . -name "*.env" -exec cat {} +'}
         })
