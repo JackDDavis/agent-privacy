@@ -148,5 +148,37 @@ class GrepPathVsPatternTests(unittest.TestCase):
         self.assertFalse(_structural_risky_match("grep def api_key_handler.py"))
 
 
+class GrepExplicitPatternTests(unittest.TestCase):
+    """Tests for grep -e / --regexp explicit pattern handling."""
+
+    def test_grep_e_secret_is_risky(self):
+        """grep -e secret tests/ — secret IS the pattern via -e flag."""
+        self.assertTrue(_structural_risky_match("grep -e secret tests/"))
+
+    def test_grep_e_api_key_is_risky(self):
+        """grep -e api_key tests/ — api_key IS the pattern via -e flag."""
+        self.assertTrue(_structural_risky_match("grep -e api_key tests/"))
+
+    def test_grep_e_TODO_in_secrets_dir_is_NOT_risky(self):
+        """grep -e TODO secrets/ — TODO is the -e pattern, not secret."""
+        self.assertFalse(_structural_risky_match("grep -e TODO secrets/"))
+
+    def test_grep_regexp_password_is_risky(self):
+        """grep --regexp password file.txt — password IS the pattern."""
+        self.assertTrue(_structural_risky_match("grep --regexp password file.txt"))
+
+
+class RgExplicitPatternStructuralTests(unittest.TestCase):
+    """Tests for rg -e in _structural_risky_match (not just _is_secret_search)."""
+
+    def test_rg_e_secret_is_risky_structural(self):
+        """rg -e secret src/ — secret IS the pattern via -e flag."""
+        self.assertTrue(_structural_risky_match("rg -e secret src/"))
+
+    def test_rg_e_TODO_in_secrets_dir_is_NOT_risky_structural(self):
+        """rg -e TODO secrets/ — TODO is the -e pattern."""
+        self.assertFalse(_structural_risky_match("rg -e TODO secrets/"))
+
+
 if __name__ == "__main__":
     unittest.main()

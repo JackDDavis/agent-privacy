@@ -400,6 +400,30 @@ def _extract_grep_pattern(command: str) -> str | None:
     return None
 
 
+def _extract_grep_e_patterns(command: str) -> list[str]:
+    """Extract patterns provided via -e/--regexp flags in grep."""
+    tokens = _normalized_command_tokens(command)
+    if not tokens or tokens[0] != "grep":
+        return []
+    patterns = []
+    i = 1
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok in ("-e", "--regexp") and i + 1 < len(tokens):
+            patterns.append(tokens[i + 1])
+            i += 2
+        elif tok.startswith("-") and tok != "-":
+            if tok in _GREP_VALUE_FLAGS:
+                i += 2
+            elif "=" in tok:
+                i += 1
+            else:
+                i += 1
+        else:
+            i += 1
+    return patterns
+
+
 def _structural_risky_match(command: str) -> bool:
     """Pattern-match only, no scan_text needed.
 
@@ -413,14 +437,21 @@ def _structural_risky_match(command: str) -> bool:
     # For rg: use pattern-aware matching.
     cmd_name = _normalized_command_tokens(command)[0] if _normalized_command_tokens(command) else ""
     if cmd_name == "rg":
-        from privacy_router.hook_policy import _extract_rg_pattern
+        from privacy_router.hook_policy import _extract_rg_pattern, _extract_rg_e_patterns
+        e_patterns = _extract_rg_e_patterns(command)
+        # When -e is used, positional args are paths, not patterns.
+        if e_patterns:
+            return any(_SECRET_KEYWORD_RE.search(p) for p in e_patterns)
         pattern = _extract_rg_pattern(command)
         if pattern is not None:
             return bool(_SECRET_KEYWORD_RE.search(pattern))
-        # Fallback: scan whole command (conservative)
         return bool(_SECRET_KEYWORD_RE.search(command))
 
     if cmd_name == "grep":
+        e_patterns = _extract_grep_e_patterns(command)
+        # When -e is used, positional args are paths, not patterns.
+        if e_patterns:
+            return any(_SECRET_KEYWORD_RE.search(p) for p in e_patterns)
         pattern = _extract_grep_pattern(command)
         if pattern is not None:
             return bool(_SECRET_KEYWORD_RE.search(pattern))
