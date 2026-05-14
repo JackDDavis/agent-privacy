@@ -449,35 +449,52 @@ def _extract_grep_e_patterns(command: str) -> list[str]:
 def _structural_risky_match(command: str) -> bool:
     """Pattern-match only, no scan_text needed.
 
+    For compound commands, checks each sub-command independently.
     For rg/grep, only matches if the secret keyword appears in the
     search *pattern* argument, not in path arguments.
     """
-    # Check simple patterns first (cat, curl).
+    # Check simple patterns first (cat, curl) — regex on full string.
+    # These patterns are safe for compound commands since they match
+    # specific command+file patterns (cat .env, diff .pem, etc.).
     if any(p.search(command) for p in _RISKY_COMMAND_PATTERNS_SIMPLE):
         return True
 
-    # For rg: use pattern-aware matching.
-    cmd_name = _normalized_command_tokens(command)[0] if _normalized_command_tokens(command) else ""
-    if cmd_name == "rg":
-        from privacy_router.hook_policy import _extract_rg_pattern, _extract_rg_e_patterns
-        e_patterns = _extract_rg_e_patterns(command)
-        # When -e is used, positional args are paths, not patterns.
-        if e_patterns:
-            return any(_SECRET_KEYWORD_RE.search(p) for p in e_patterns)
-        pattern = _extract_rg_pattern(command)
-        if pattern is not None:
-            return bool(_SECRET_KEYWORD_RE.search(pattern))
-        return bool(_SECRET_KEYWORD_RE.search(command))
+    # For rg/grep: check each sub-command with pattern-aware parsing.
+    from privacy_router.hook_policy import (
+        _split_compound_command,
+        _extract_rg_pattern,
+        _extract_rg_e_patterns,
+    )
 
-    if cmd_name == "grep":
-        e_patterns = _extract_grep_e_patterns(command)
-        # When -e is used, positional args are paths, not patterns.
-        if e_patterns:
-            return any(_SECRET_KEYWORD_RE.search(p) for p in e_patterns)
-        pattern = _extract_grep_pattern(command)
-        if pattern is not None:
-            return bool(_SECRET_KEYWORD_RE.search(pattern))
-        return bool(_SECRET_KEYWORD_RE.search(command))
+    for sub_cmd in _split_compound_command(command):
+        tokens = _normalized_command_tokens(sub_cmd)
+        if not tokens:
+            continue
+        cmd_name = tokens[0]
+
+        if cmd_name == "rg":
+            e_patterns = _extract_rg_e_patterns(sub_cmd)
+            if e_patterns:
+                if any(_SECRET_KEYWORD_RE.search(p) for p in e_patterns):
+                    return True
+            else:
+                pattern = _extract_rg_pattern(sub_cmd)
+                if pattern is not None and _SECRET_KEYWORD_RE.search(pattern):
+                    return True
+                if pattern is None and not e_patterns and _SECRET_KEYWORD_RE.search(sub_cmd):
+                    return True
+
+        elif cmd_name == "grep":
+            e_patterns = _extract_grep_e_patterns(sub_cmd)
+            if e_patterns:
+                if any(_SECRET_KEYWORD_RE.search(p) for p in e_patterns):
+                    return True
+            else:
+                pattern = _extract_grep_pattern(sub_cmd)
+                if pattern is not None and _SECRET_KEYWORD_RE.search(pattern):
+                    return True
+                if pattern is None and not e_patterns and _SECRET_KEYWORD_RE.search(sub_cmd):
+                    return True
 
     return False
 
@@ -522,7 +539,22 @@ def _normalized_command_tokens(command: str) -> list[str]:
 
 
 def _is_metadata_command(command: str) -> bool:
-    """Return True if the command produces system metadata output prone to false positives."""
+    """Return True if the command produces system metadata output prone to false positives.
+
+    For compound commands (&&, ||, ;, |), returns True only if ALL
+    sub-commands are metadata. One non-metadata sub-command means
+    the output should be scanned.
+    """
+    from privacy_router.hook_policy import _split_compound_command
+
+    sub_commands = _split_compound_command(command)
+    if not sub_commands:
+        return False
+    return all(_is_single_metadata_command(sub) for sub in sub_commands)
+
+
+def _is_single_metadata_command(command: str) -> bool:
+    """Check if a single (non-compound) command is metadata."""
     tokens = _normalized_command_tokens(command)
     if not tokens:
         return False

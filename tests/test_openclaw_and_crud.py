@@ -143,8 +143,8 @@ class CrudPipeAndCompoundTests(unittest.TestCase):
         self.assertEqual(classify_crud_operation("cat file.txt"), "read")
 
     def test_git_diff_piped_to_grep(self):
-        """git is classified as write — the leading command determines CRUD."""
-        self.assertEqual(classify_crud_operation("git diff | grep pattern"), "write")
+        """git diff | grep — pipe includes a read command (grep), so classified as read."""
+        self.assertEqual(classify_crud_operation("git diff | grep pattern"), "read")
 
     def test_echo_piped_to_tee(self):
         """echo is write — classified by leading command."""

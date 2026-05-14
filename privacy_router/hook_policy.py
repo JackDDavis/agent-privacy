@@ -239,6 +239,22 @@ def _tokenize_command(command: str) -> list[str]:
         return command.strip().split()
 
 
+_SHELL_CHAIN_RE = re.compile(r"\s*(?:&&|\|\||[;|])\s*")
+
+
+def _split_compound_command(command: str) -> list[str]:
+    """Split a compound shell command into individual sub-commands.
+
+    Handles: && (and-then), || (or-else), ; (sequence), | (pipe).
+    Returns a list of sub-command strings. For simple commands, returns
+    a single-element list.
+    """
+    # Use regex to split on shell operators, preserving quoted strings
+    # by working on the raw string (shlex would merge tokens).
+    parts = _SHELL_CHAIN_RE.split(command)
+    return [p.strip() for p in parts if p.strip()]
+
+
 def _normalized_command_tokens(command: str) -> list[str]:
     tokens = _tokenize_command(command.strip())
     wrappers = {
@@ -267,6 +283,17 @@ def _is_native_read(command: str) -> bool:
 
 
 def _is_verification_command(command: str) -> bool:
+    """Check if the command is a verification/testing command.
+
+    For compound commands, returns True only if ALL sub-commands are verification.
+    """
+    sub_commands = _split_compound_command(command)
+    if not sub_commands:
+        return False
+    return all(_is_single_verification_command(sub) for sub in sub_commands)
+
+
+def _is_single_verification_command(command: str) -> bool:
     tokens = _normalized_command_tokens(command)
     if not tokens:
         return False
@@ -352,6 +379,14 @@ def _extract_rg_e_patterns(command: str) -> list[str]:
 
 
 def _is_secret_search(command: str) -> bool:
+    """Check if any sub-command in the chain is an rg secret search."""
+    for sub_cmd in _split_compound_command(command):
+        if _is_single_secret_search(sub_cmd):
+            return True
+    return False
+
+
+def _is_single_secret_search(command: str) -> bool:
     if _command_name(command) != "rg":
         return False
     # Check positional pattern argument
@@ -381,10 +416,32 @@ def classify_crud_operation(command: str) -> str:
       "execute" — command runs code or a build tool (no direct data read)
       "unknown" — cannot be classified; treated conservatively as "read"
 
+    For compound commands (&&, ||, ;, |), returns the most sensitive
+    classification: read > unknown > execute > write.
+
     ``sed -i`` is "write" (in-place edit, output not returned to Claude).
     ``sed`` without ``-i`` is "read" (stream output is returned to Claude).
     A bare ``bash -c`` or ``python -c`` that isn't further unwrapped is "unknown".
     """
+    sub_commands = _split_compound_command(command)
+    if len(sub_commands) <= 1:
+        return _classify_single_crud(command)
+
+    # For compound commands, the most sensitive classification wins.
+    # Priority: read > unknown > execute > write
+    priority = {"read": 3, "unknown": 2, "execute": 1, "write": 0}
+    best = "write"
+    for sub_cmd in sub_commands:
+        result = _classify_single_crud(sub_cmd)
+        if priority.get(result, 0) > priority.get(best, 0):
+            best = result
+        if best == "read":
+            break  # Can't get higher than read
+    return best
+
+
+def _classify_single_crud(command: str) -> str:
+    """Classify a single (non-compound) command into a CRUD category."""
     tokens = _normalized_command_tokens(command)
     if not tokens:
         return "unknown"
