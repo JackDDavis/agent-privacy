@@ -58,6 +58,30 @@ class InlineEnvVarTests(unittest.TestCase):
         """Just an assignment without a following command."""
         self.assertFalse(_structural_risky_match("API_KEY=abc123"))
 
+    # ===== Issue: compound inline secrets =====
+
+    def test_cd_then_inline_secret(self):
+        """cd app && API_KEY=x python app.py — from issue report."""
+        self.assertTrue(_structural_risky_match("cd app && API_KEY=x python app.py"))
+
+    def test_env_prefix_inline_secret(self):
+        """env API_KEY=x python app.py — env wrapper."""
+        self.assertTrue(_structural_risky_match("env API_KEY=x python app.py"))
+
+    def test_export_secret(self):
+        """export API_KEY=x && python app.py — export persists secret."""
+        self.assertTrue(_structural_risky_match("export API_KEY=x && python app.py"))
+
+    def test_export_secret_standalone(self):
+        """export SECRET=abc — standalone export."""
+        self.assertTrue(_structural_risky_match("export SECRET=abc"))
+
+    def test_export_normal_var_is_NOT_risky(self):
+        self.assertFalse(_structural_risky_match("export PATH=/usr/bin"))
+
+    def test_export_node_env_is_NOT_risky(self):
+        self.assertFalse(_structural_risky_match("export NODE_ENV=production"))
+
 
 class FindExecTests(unittest.TestCase):
     """Tests for find -exec/xargs reading sensitive files."""
@@ -80,6 +104,13 @@ class FindExecTests(unittest.TestCase):
 
     def test_find_exec_cat_txt_is_NOT_risky(self):
         self.assertFalse(_structural_risky_match('find . -name "*.txt" -exec cat {} +'))
+
+    def test_find_exec_head_key(self):
+        """find -exec head on .key files — from issue report."""
+        self.assertTrue(_structural_risky_match('find . -name "*.key" -exec head {} +'))
+
+    def test_find_exec_tail_env(self):
+        self.assertTrue(_structural_risky_match('find . -name "*.env" -exec tail {} +'))
 
 
 class FindMetadataExclusionTests(unittest.TestCase):
@@ -122,6 +153,14 @@ class InputRedirectionTests(unittest.TestCase):
 
     def test_redirect_from_txt_is_NOT_risky(self):
         self.assertFalse(_structural_risky_match("wc -l < data.txt"))
+
+    def test_redirect_from_absolute_env_path(self):
+        """python < /app/.env — from issue report."""
+        self.assertTrue(_structural_risky_match("python < /app/.env"))
+
+    def test_redirect_from_env_example_is_NOT_risky(self):
+        """Redirect from .env.example template is not risky."""
+        self.assertFalse(_structural_risky_match("python < .env.example"))
 
 
 class IntegrationTests(unittest.TestCase):
