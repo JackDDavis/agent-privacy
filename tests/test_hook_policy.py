@@ -1,5 +1,7 @@
 import json
 from pathlib import Path
+
+_HOME = str(Path.home())
 import subprocess
 import unittest
 from unittest.mock import MagicMock, patch, mock_open
@@ -14,6 +16,7 @@ from privacy_router.hook_models import (
 )
 from privacy_router import hook_policy
 from privacy_router.hook_policy import (
+    REPO_ROOT,
     OPENCLAW_DEFAULT,
     FilterScanResult,
     classify_bash_filter_failure,
@@ -167,7 +170,7 @@ class HookPolicyTests(unittest.TestCase):
 
     def test_secret_search_output_is_handed_off(self):
         decision = classify_bash_policy(
-            command="rg -n secret /home/jack/project",
+            command=f"rg -n secret {_HOME}/project",
             content="SECRET_KEY=abc123",
             scan=self.make_scan(
                 original="SECRET_KEY=abc123",
@@ -191,7 +194,7 @@ class HookPolicyTests(unittest.TestCase):
 
     def test_trusted_bounded_source_read_is_allowed(self):
         decision = classify_bash_policy(
-            command="sed -n '1,40p' /home/jack/privacy-filter/docs/example.md",
+            command=f"sed -n '1,40p' {str(REPO_ROOT)}/docs/example.md",
             content="Contact john@example.com",
             scan=self.make_scan(
                 original="Contact john@example.com",
@@ -328,7 +331,7 @@ class HookPolicyTests(unittest.TestCase):
 
     def test_bash_filter_failure_trusted_bounded_read_allows(self):
         decision = classify_bash_filter_failure(
-            "cat /home/jack/privacy-filter/README.md"
+            f"cat {str(REPO_ROOT)}/README.md"
         )
         self.assertEqual(decision.action, HookAction.ALLOW)
         self.assertFalse(decision.degraded)

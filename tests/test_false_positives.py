@@ -24,6 +24,8 @@ from privacy_router.hook_policy import (
     classify_prompt_policy,
 )
 
+_HOME = str(Path.home())
+
 
 class FalsePositiveTests(unittest.TestCase):
     """Tests for edge cases that commonly cause false positives."""
@@ -50,11 +52,11 @@ class FalsePositiveTests(unittest.TestCase):
     def test_workspace_path_with_email_domain_like_pattern_is_allowed(self):
         """Test that workspace paths with 'example.com' in the path don't get flagged."""
         decision = classify_bash_policy(
-            command="cat /home/jack/.openclaw/workspace/example.com/config.json",
-            content="path=/home/jack/.openclaw/workspace/example.com/config.json",
+            command=f"cat {_HOME}/.openclaw/workspace/example.com/config.json",
+            content=f"path={_HOME}/.openclaw/workspace/example.com/config.json",
             scan=self.make_scan(
-                original="path=/home/jack/.openclaw/workspace/example.com/config.json",
-                redacted="path=/home/jack/.openclaw/workspace/example.com/config.json",
+                original=f"path={_HOME}/.openclaw/workspace/example.com/config.json",
+                redacted=f"path={_HOME}/.openclaw/workspace/example.com/config.json",
                 changed=False,
             ),
         )
@@ -316,10 +318,10 @@ class FalsePositiveTests(unittest.TestCase):
     def test_documentation_with_mixed_safe_and_risky_content(self):
         """Test mixed content: safe paths, URLs, but actual email."""
         decision = classify_prompt_policy(
-            "See /home/jack/.openclaw/workspace/README.md or email john.doe@secret-corp.com",
+            f"See {_HOME}/.openclaw/workspace/README.md or email john.doe@secret-corp.com",
             self.make_scan(
-                original="See /home/jack/.openclaw/workspace/README.md or email john.doe@secret-corp.com",
-                redacted="See /home/jack/.openclaw/workspace/README.md or email [PRIVATE_EMAIL]",
+                original=f"See {_HOME}/.openclaw/workspace/README.md or email john.doe@secret-corp.com",
+                redacted=f"See {_HOME}/.openclaw/workspace/README.md or email [PRIVATE_EMAIL]",
                 spans=[
                     SpanLike(
                         entity_group="private_email",

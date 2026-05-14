@@ -11,6 +11,8 @@ be blocked or over-redacted:
 """
 import unittest
 from pathlib import Path
+
+_HOME = str(Path.home())
 from unittest.mock import patch, MagicMock
 
 from privacy_router.hook_models import (
@@ -62,13 +64,13 @@ class PromptFalsePositiveTests(unittest.TestCase):
     @patch("privacy_router.hook_runner.scan_text", return_value=_clean_scan())
     def test_github_url_prompt_allowed(self, _scan, _cfg, _audit):
         """Prompts with GitHub URLs should pass through."""
-        result = handle_prompt({"prompt": "Clone https://github.com/JackDDavis/privacy-filter and review"})
+        result = handle_prompt({"prompt": "Clone https://github.com/example-org/privacy-filter and review"})
         self.assertEqual(result, {})
 
     @patch("privacy_router.hook_runner.scan_text", return_value=_clean_scan())
     def test_file_path_prompt_allowed(self, _scan, _cfg, _audit):
         """Prompts with file paths should pass through."""
-        result = handle_prompt({"prompt": "Read /home/jack/.openclaw/workspace/config.yaml"})
+        result = handle_prompt({"prompt": f"Read {_HOME}/.openclaw/workspace/config.yaml"})
         self.assertEqual(result, {})
 
     @patch("privacy_router.hook_runner.scan_text", return_value=_clean_scan())
@@ -161,21 +163,22 @@ class PromptFalsePositiveTests(unittest.TestCase):
 
     def test_prompt_with_path_and_email_redacts_email_only(self, _cfg, _audit):
         """Prompt with safe path and email should only redact the email."""
+        workspace_path = f"{_HOME}/.openclaw/workspace/config.yaml"
         scan = _make_scan(
-            original="Read /home/jack/.openclaw/workspace/config.yaml and email john@test.com",
-            redacted="Read /home/jack/.openclaw/workspace/config.yaml and email [PRIVATE_EMAIL]",
+            original=f"Read {workspace_path} and email john@test.com",
+            redacted=f"Read {workspace_path} and email [PRIVATE_EMAIL]",
             spans=[SpanLike(entity_group="private_email", score=0.99, word="john@test.com", start=58, end=71)],
             changed=True,
         )
         with patch("privacy_router.hook_runner.scan_text", return_value=scan):
             result = handle_prompt({
-                "prompt": "Read /home/jack/.openclaw/workspace/config.yaml and email john@test.com"
+                "prompt": f"Read {workspace_path} and email john@test.com"
             })
         self.assertIn("hookSpecificOutput", result)
         ctx = result["hookSpecificOutput"]["additionalContext"]
         self.assertIn("[PRIVATE_EMAIL]", ctx)
         # The path should still be present (not redacted)
-        self.assertIn("/home/jack/.openclaw/workspace/config.yaml", ctx)
+        self.assertIn(workspace_path, ctx)
 
 
 if __name__ == "__main__":

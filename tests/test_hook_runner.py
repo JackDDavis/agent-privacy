@@ -3,6 +3,8 @@ import json
 import os
 import sys
 from pathlib import Path
+
+_HOME = str(Path.home())
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -390,7 +392,7 @@ class TestHandlePreBash(unittest.TestCase):
     @patch("privacy_router.hook_runner.route_handoff", return_value="Summary: Found secrets.")
     def test_secret_search_intercepted(self, _route, _cfg, _audit):
         result = handle_pre_bash({
-            "tool_input": {"command": "rg secret /home/jack/project"},
+            "tool_input": {"command": f"rg secret {_HOME}/project"},
         })
         self.assertFalse(result.get("continue", True))
         self.assertIn("[LOCAL EXEC]", result["stopReason"])
@@ -424,7 +426,7 @@ class TestHandlePreBash(unittest.TestCase):
     @patch("privacy_router.hook_runner.scan_text", return_value=_clean_scan())
     def test_agent_failure_blocks(self, _scan, _route, _cfg, _audit):
         result = handle_pre_bash({
-            "tool_input": {"command": "rg secret /home/jack/project"},
+            "tool_input": {"command": f"rg secret {_HOME}/project"},
         })
         self.assertFalse(result.get("continue", True))
         self.assertEqual(result["stopReason"], HANDOFF_FAILED_MSG)
@@ -516,7 +518,7 @@ class TestHandlePreBash(unittest.TestCase):
     @patch("privacy_router.hook_runner.scan_text", return_value=_clean_scan())
     def test_grep_clean_reaches_scan_and_passes(self, mock_scan, _cfg, _audit):
         """grep (not a secret search) is a read — reaches scan, passes if clean."""
-        result = handle_pre_bash({"tool_input": {"command": "grep TODO /home/jack/project/main.py"}})
+        result = handle_pre_bash({"tool_input": {"command": f"grep TODO {_HOME}/project/main.py"}})
         self.assertEqual(result, {})
         mock_scan.assert_called_once()
 

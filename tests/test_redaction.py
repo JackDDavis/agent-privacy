@@ -1,4 +1,7 @@
 import unittest
+from pathlib import Path
+
+_HOME = str(Path.home())
 from unittest.mock import patch
 
 from privacy_router import main
@@ -71,12 +74,12 @@ class FilterRedactionTests(unittest.TestCase):
         self.assertEqual(resp.redacted, "Token is [REDACTED]")
 
     def test_unix_local_file_path_is_not_redacted_as_url(self):
-        text = "/home/jack/.claude/skills/openclaw-gateway-setup/SKILL.md"
+        text = f"{_HOME}/.claude/skills/example-skill/SKILL.md"
         fake_results = [
             {
                 "entity_group": "private_url",
                 "score": 0.9476,
-                "word": "/home/jack/.claude/skills/openclaw-gateway-setup/SKILL.md",
+                "word": f"{_HOME}/.claude/skills/example-skill/SKILL.md",
                 "start": 0,
                 "end": len(text),
             },
@@ -89,14 +92,14 @@ class FilterRedactionTests(unittest.TestCase):
         self.assertEqual(resp.redacted, text)
 
     def test_windows_local_file_path_is_not_redacted(self):
-        text = r"C:\Users\jackd\SessionArtifacts\note.md"
+        text = r"C:\Users\testuser\SessionArtifacts\note.md"
         fake_results = [
             {
                 "entity_group": "private_person",
                 "score": 1.0,
-                "word": "jackd",
+                "word": "testuser",
                 "start": 9,
-                "end": 14,
+                "end": 17,
             },
         ]
         req = main.FilterRequest(text=text)
@@ -146,12 +149,12 @@ class FilterRedactionTests(unittest.TestCase):
         )
 
     def test_path_and_email_only_redacts_email(self):
-        text = "Open /home/jack/project/file.txt and email john.doe@example.com"
+        text = f"Open {_HOME}/project/file.txt and email john.doe@example.com"
         fake_results = [
             {
                 "entity_group": "private_url",
                 "score": 0.94,
-                "word": "/home/jack/project/file.txt",
+                "word": f"{_HOME}/project/file.txt",
                 "start": 5,
                 "end": 32,
             },
@@ -177,16 +180,16 @@ class FilterRedactionTests(unittest.TestCase):
 
         self.assertEqual(
             resp.redacted,
-            "Open /home/jack/project/file.txt and email [PRIVATE_EMAIL]",
+            f"Open {_HOME}/project/file.txt and email [PRIVATE_EMAIL]",
         )
 
     def test_path_and_real_url_preserves_path_and_url(self):
-        text = "See /home/jack/project/file.txt and https://example.com/private"
+        text = f"See {_HOME}/project/file.txt and https://example.com/private"
         fake_results = [
             {
                 "entity_group": "private_url",
                 "score": 0.94,
-                "word": "/home/jack/project/file.txt",
+                "word": f"{_HOME}/project/file.txt",
                 "start": 4,
                 "end": 31,
             },
@@ -205,7 +208,7 @@ class FilterRedactionTests(unittest.TestCase):
 
         self.assertEqual(
             resp.redacted,
-            "See /home/jack/project/file.txt and https://example.com/private",
+            f"See {_HOME}/project/file.txt and https://example.com/private",
         )
 
     def test_private_date_spans_are_ignored(self):

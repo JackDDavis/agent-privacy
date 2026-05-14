@@ -1,4 +1,7 @@
 import unittest
+from pathlib import Path
+
+_HOME = str(Path.home())
 from unittest.mock import patch
 
 from privacy_router import main
@@ -80,7 +83,7 @@ class FilterServiceEvaluationTests(unittest.TestCase):
 
     @unittest.expectedFailure
     def test_email_embedded_in_local_path_should_not_bypass_redaction(self):
-        text = "/home/jack/john.doe@example.com/notes.txt"
+        text = f"{_HOME}/john.doe@example.com/notes.txt"
         email = "john.doe@example.com"
         req = main.FilterRequest(text=text)
 

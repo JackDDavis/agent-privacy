@@ -10,6 +10,8 @@ incorrectly blocks or over-redacts:
 """
 import unittest
 from pathlib import Path
+
+_HOME = str(Path.home())
 from unittest.mock import patch
 
 from privacy_router.hook_models import (
@@ -55,7 +57,7 @@ class ToolOutputFalsePositiveTests(unittest.TestCase):
         """ls output should be skipped entirely — contains usernames that NER misidentifies."""
         result = handle_tool_output({
             "tool_name": "Bash",
-            "tool_input": {"command": "ls -la /home/jack"},
+            "tool_input": {"command": f"ls -la {_HOME}"},
             "tool_response": "-rw-r--r-- 1 jack jack 4096 May 10 10:30 file.txt",
         })
         self.assertEqual(result, {})

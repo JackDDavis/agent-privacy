@@ -7,6 +7,8 @@ the privacy filter is blocking legitimate agent work.
 """
 import unittest
 from pathlib import Path
+
+_HOME = str(Path.home())
 from unittest.mock import patch
 
 from privacy_router.hook_models import HookAction, RiskLevel, SpanLike
@@ -163,7 +165,7 @@ class AgentOutputScenarios(unittest.TestCase):
         """ls output with usernames should be skipped."""
         result = handle_tool_output({
             "tool_name": "Bash",
-            "tool_input": {"command": "ls -la /home/jack/project"},
+            "tool_input": {"command": f"ls -la {_HOME}/project"},
             "tool_response": "-rw-r--r-- 1 jack jack 4096 May 10 10:30 main.py\ndrwxr-xr-x 2 jack jack 4096 May 10 10:30 tests",
         })
         self.assertEqual(result, {})

@@ -4,6 +4,9 @@ Tests for _is_native_read, _resolve_agent_command, and _is_openclaw_invocation.
 These internal helpers affect policy decisions and should be well-tested.
 """
 import unittest
+from pathlib import Path
+
+_HOME = str(Path.home())
 from unittest.mock import patch
 
 from privacy_router.hook_policy import (
@@ -18,10 +21,10 @@ class IsNativeReadTests(unittest.TestCase):
 
     def test_read_path_is_native_read(self):
         """Synthesized 'read /path' command IS native read."""
-        self.assertTrue(_is_native_read("read /home/jack/file.txt"))
+        self.assertTrue(_is_native_read(f"read {_HOME}/file.txt"))
 
     def test_read_with_trusted_path(self):
-        self.assertTrue(_is_native_read("read /home/jack/.openclaw/workspace/config.yaml"))
+        self.assertTrue(_is_native_read(f"read {_HOME}/.openclaw/workspace/config.yaml"))
 
     def test_cat_is_NOT_native_read(self):
         """cat is a bounded read, not a native read."""
