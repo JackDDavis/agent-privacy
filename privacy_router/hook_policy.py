@@ -246,13 +246,62 @@ def _split_compound_command(command: str) -> list[str]:
     """Split a compound shell command into individual sub-commands.
 
     Handles: && (and-then), || (or-else), ; (sequence), | (pipe).
+    Respects single and double quoted strings — operators inside quotes
+    are not treated as separators.
+
     Returns a list of sub-command strings. For simple commands, returns
     a single-element list.
     """
-    # Use regex to split on shell operators, preserving quoted strings
-    # by working on the raw string (shlex would merge tokens).
-    parts = _SHELL_CHAIN_RE.split(command)
-    return [p.strip() for p in parts if p.strip()]
+    parts: list[str] = []
+    current: list[str] = []
+    in_single = False
+    in_double = False
+    i = 0
+    s = command
+
+    while i < len(s):
+        ch = s[i]
+
+        # Track quote state
+        if ch == "'" and not in_double:
+            in_single = not in_single
+            current.append(ch)
+            i += 1
+        elif ch == '"' and not in_single:
+            in_double = not in_double
+            current.append(ch)
+            i += 1
+        elif ch == '\\' and i + 1 < len(s):
+            current.append(ch)
+            current.append(s[i + 1])
+            i += 2
+        elif not in_single and not in_double:
+            # Check for shell operators (longest match first)
+            if s[i:i+2] in ("&&", "||"):
+                part = "".join(current).strip()
+                if part:
+                    parts.append(part)
+                current = []
+                i += 2
+            elif ch in (";", "|"):
+                part = "".join(current).strip()
+                if part:
+                    parts.append(part)
+                current = []
+                i += 1
+            else:
+                current.append(ch)
+                i += 1
+        else:
+            current.append(ch)
+            i += 1
+
+    # Don't forget the last part
+    part = "".join(current).strip()
+    if part:
+        parts.append(part)
+
+    return parts
 
 
 def _normalized_command_tokens(command: str) -> list[str]:

@@ -44,6 +44,38 @@ class SplitCompoundCommandTests(unittest.TestCase):
     def test_whitespace(self):
         self.assertEqual(_split_compound_command("   "), [])
 
+    # ===== Quote-aware splitting =====
+
+    def test_double_quoted_and_not_split(self):
+        """Operators inside double quotes are not separators."""
+        result = _split_compound_command('echo "hello && world"')
+        self.assertEqual(result, ['echo "hello && world"'])
+
+    def test_single_quoted_and_not_split(self):
+        """Operators inside single quotes are not separators."""
+        result = _split_compound_command("echo 'hello && world'")
+        self.assertEqual(result, ["echo 'hello && world'"])
+
+    def test_quoted_semicolon_not_split(self):
+        result = _split_compound_command('echo "a;b"')
+        self.assertEqual(result, ['echo "a;b"'])
+
+    def test_quoted_pipe_not_split(self):
+        """grep pattern with | inside quotes should not split."""
+        result = _split_compound_command('grep "a|b" file.txt')
+        self.assertEqual(result, ['grep "a|b" file.txt'])
+
+    def test_real_operator_after_quoted_string(self):
+        """Split on real && outside quotes."""
+        result = _split_compound_command('echo "a;b" && cat .env')
+        self.assertEqual(len(result), 2)
+        self.assertEqual(result[1], "cat .env")
+
+    def test_escaped_quote_not_closing(self):
+        """Escaped quote inside string does not close the quote."""
+        result = _split_compound_command(r'echo "hello \" && world" && cat file')
+        self.assertEqual(len(result), 2)
+
 
 class CompoundCrudTests(unittest.TestCase):
     """CRUD classification for compound commands."""
