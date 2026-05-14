@@ -15,8 +15,8 @@ Continue the Ralph loop for Privacy Router false positive reduction.
 Read the loop state from the SQL session store and the Ralph loop prompt at:
 /home/jack/.copilot/session-state/fff1ef4e-dd41-4b6a-9e6c-29face315f06/ralph_loop_prompt.md
 
-Current state: 619 tests passing (200 original + 419 new).
-21+ false positives fixed in code across 22 iterations.
+Current state: 679 tests passing (200 original + 479 new).
+25+ false positives/negatives fixed in code across 25 iterations.
 Next areas to explore:
 1. End-to-end integration tests with real NER model responses (needs jdNorth/torch)
 2. Performance regression tests at scale (1000+ command patterns)
