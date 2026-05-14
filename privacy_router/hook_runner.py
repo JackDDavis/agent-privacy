@@ -347,14 +347,19 @@ _SECRET_KEYWORD_RE = re.compile(
 
 # Patterns that don't need argument parsing (cat, curl).
 _RISKY_COMMAND_PATTERNS_SIMPLE = [
-    # cat: match .env (but not .env.example/.env.sample/.env.template/.env.dist),
+    # cat/diff/less/more/awk: match .env (but not .env.example/.env.sample/.env.template/.env.dist),
     # .pem, .key, .secret files, and SSH key files (excluding .pub public keys).
     re.compile(
-        r"\bcat\b.*(?:"
+        r"\b(?:cat|diff|less|more|awk)\b.*(?:"
         r"\.env\b(?!(?:\.[\w]+)*\.(?:example|sample|template|dist)\b)"
         r"|\.(?:pem|key|secret)\b"
         r"|(?:^|/)(id_rsa|id_dsa|id_ed25519|id_ecdsa)(?!\.pub)\b"
         r")",
+        re.IGNORECASE,
+    ),
+    # Any command reading /etc/shadow or /etc/passwd
+    re.compile(
+        r"\b(?:cat|head|tail|less|more|awk|sed|diff|grep|rg)\b.*(?:/etc/shadow|/etc/passwd)\b",
         re.IGNORECASE,
     ),
     # curl: match keywords NOT as intermediate URL path segments (/keyword/).
