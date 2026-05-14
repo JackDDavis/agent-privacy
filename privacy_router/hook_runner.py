@@ -362,6 +362,19 @@ _RISKY_COMMAND_PATTERNS_SIMPLE = [
         r"\b(?:cat|head|tail|less|more|awk|sed|diff|grep|rg)\b.*(?:/etc/shadow|/etc/passwd)\b",
         re.IGNORECASE,
     ),
+    # Well-known credential files in home directory
+    re.compile(
+        r"\b(?:cat|head|tail|less|more|diff)\b.*(?:"
+        r"~/\.aws/credentials"
+        r"|~/\.netrc"
+        r"|~/\.pgpass"
+        r"|~/\.my\.cnf"
+        r"|~/\.docker/config\.json"
+        r"|~/\.npmrc"
+        r"|~/\.pypirc"
+        r")\b",
+        re.IGNORECASE,
+    ),
     # curl: match keywords NOT as intermediate URL path segments (/keyword/).
     # Terminal path segments (/secret) and query params (?token=) still match.
     re.compile(r"\bcurl\b.*\b(secrets?|tokens?|passwords?|apikeys?|api_keys?)\b(?!/)", re.IGNORECASE),
