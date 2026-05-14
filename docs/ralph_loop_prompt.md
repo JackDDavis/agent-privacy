@@ -15,12 +15,12 @@ Continue the Ralph loop for Privacy Router false positive reduction.
 Read the loop state from the SQL session store and the Ralph loop prompt at:
 /home/jack/.copilot/session-state/fff1ef4e-dd41-4b6a-9e6c-29face315f06/ralph_loop_prompt.md
 
-Current state: 504 tests passing (200 original + 304 new).
-15+ false positives fixed in code across 13 iterations.
+Current state: 613 tests passing (200 original + 413 new).
+19+ false positives fixed in code across 19 iterations.
 Next areas to explore:
-1. End-to-end integration tests with real NER model responses
-2. Hook adapter tests (Claude, Codex, Copilot adapters)
-3. Performance regression tests for pattern matching
+1. End-to-end integration tests with real NER model responses (needs jdNorth)
+2. Hook adapter tests (Claude, Codex, Copilot adapters — thin wrappers)
+3. Performance regression tests for pattern matching at scale
 4. Stress tests with large content payloads
 5. Test the prompt injection detection path (jdNorth endpoint)
 6. Bounded-read path heuristics for sensitive directories (tenant, legal, medical)
