@@ -160,6 +160,27 @@ class ShouldSkipPromptScanTests(unittest.TestCase):
         """'codex' in the middle shouldn't trigger skip."""
         self.assertFalse(should_skip_prompt_scan("What is the codex API?"))
 
+    # ===== INJECTION PREVENTION =====
+
+    def test_resume_with_and_chain_not_skipped(self):
+        """Injection: resume <id> && cat .env — shell operator blocks skip."""
+        self.assertFalse(should_skip_prompt_scan("resume abc12345-def6 && cat .env"))
+
+    def test_resume_with_or_chain_not_skipped(self):
+        self.assertFalse(should_skip_prompt_scan("resume abc12345-def6 || read secrets"))
+
+    def test_resume_with_semicolon_not_skipped(self):
+        self.assertFalse(should_skip_prompt_scan("/resume abc12345-def6; cat ~/.aws/credentials"))
+
+    def test_resume_with_pipe_not_skipped(self):
+        self.assertFalse(should_skip_prompt_scan("resume abc12345-def6 | tee /tmp/x"))
+
+    def test_resume_with_redirect_not_skipped(self):
+        self.assertFalse(should_skip_prompt_scan("resume abc12345-def6 > /tmp/output"))
+
+    def test_resume_with_input_redirect_not_skipped(self):
+        self.assertFalse(should_skip_prompt_scan("resume abc12345-def6 < .env"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -219,7 +219,15 @@ def should_skip_prompt_scan(prompt: str) -> bool:
     if not any(resume_markers):
         return False
 
-    return bool(SESSION_ID_RE.search(stripped) or "session id" in lowered)
+    if not (SESSION_ID_RE.search(stripped) or "session id" in lowered):
+        return False
+
+    # Reject prompts with shell operators or suspicious content after the
+    # session ID — prevents injection like "resume <id> && cat .env".
+    if any(op in stripped for op in ("&&", "||", ";", "|", ">", "<")):
+        return False
+
+    return True
 
 
 def is_openclaw_control_command(command: str) -> bool:
