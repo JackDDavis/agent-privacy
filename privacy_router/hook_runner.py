@@ -341,13 +341,19 @@ def handle_tool_output(payload: dict) -> dict:
 # ---------------------------------------------------------------------------
 
 _RISKY_COMMAND_PATTERNS = [
-    re.compile(r"\brg\b.*\b(secrets?|tokens?|passwords?|apikeys?|api_keys?)\b", re.IGNORECASE),
-    re.compile(r"\bgrep\b.*\b(secrets?|tokens?|passwords?|apikeys?|api_keys?)\b", re.IGNORECASE),
+    # rg/grep: match standalone secret/token/password keywords but not compound
+    # words like "detect-secrets" (preceded by hyphen) or URL path segments.
+    re.compile(r"\brg\b.*(?<![-/])\b(secrets?|tokens?|passwords?|apikeys?|api_keys?)\b", re.IGNORECASE),
+    re.compile(r"\bgrep\b.*(?<![-/])\b(secrets?|tokens?|passwords?|apikeys?|api_keys?)\b", re.IGNORECASE),
+    # cat: match .env (but not .env.example/.env.sample/.env.template/.env.dist),
+    # .pem, .key, .secret files, and SSH key files.
     re.compile(
-        r"\bcat\b.*(?:\.(env|pem|key|secret)\b|(?:^|/)(id_rsa|id_dsa|id_ed25519)\b)",
+        r"\bcat\b.*(?:\.env\b(?!.*\.(?:example|sample|template|dist)\b)|\.(?:pem|key|secret)\b|(?:^|/)(id_rsa|id_dsa|id_ed25519)\b)",
         re.IGNORECASE,
     ),
-    re.compile(r"\bcurl\b.*\b(secrets?|tokens?|passwords?|apikeys?|api_keys?)\b", re.IGNORECASE),
+    # curl: match keywords NOT as intermediate URL path segments (/keyword/).
+    # Terminal path segments (/secret) and query params (?token=) still match.
+    re.compile(r"\bcurl\b.*\b(secrets?|tokens?|passwords?|apikeys?|api_keys?)\b(?!/)", re.IGNORECASE),
 ]
 
 

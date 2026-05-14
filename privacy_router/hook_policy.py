@@ -273,12 +273,14 @@ def _is_verification_command(command: str) -> bool:
     return any(token in lowered for token in VERIFICATION_COMMANDS)
 
 
+_SECRET_SEARCH_RE = re.compile(
+    r"(?<![-/])\b(secrets?|tokens?|passwords?|apikeys?|api_keys?)\b",
+    re.IGNORECASE,
+)
+
+
 def _is_secret_search(command: str) -> bool:
-    lowered = command.lower()
-    return _command_name(command) == "rg" and any(
-        token in lowered
-        for token in ("secret", "token", "password", "apikey", "api_key")
-    )
+    return _command_name(command) == "rg" and bool(_SECRET_SEARCH_RE.search(command))
 
 
 def _is_trusted_command_path(command: str) -> bool:
@@ -467,13 +469,26 @@ def classify_bash_policy(
         )
 
     if _is_bounded_read(command):
-        return PolicyDecision(
-            action=HookAction.HANDOFF,
-            matched_policy="bounded_source_inspection",
-            reason="Untrusted bounded source inspection should stay on the local private path.",
-            risk_level=RiskLevel.MEDIUM,
-            recommended_next_action="Route to local agent.",
-        )
+        # Only hand off bounded reads if they contain HIGH-risk entities.
+        # LOW-risk entities (emails, names) should be redacted.
+        if _has_high_risk_entity(scan):
+            return PolicyDecision(
+                action=HookAction.HANDOFF,
+                matched_policy="bounded_source_inspection",
+                reason="Untrusted bounded source inspection with high-risk entities should stay on the local private path.",
+                risk_level=RiskLevel.HIGH,
+                recommended_next_action="Route to local agent.",
+            )
+        else:
+            # Bounded reads with only LOW-risk sensitive content can be redacted
+            return PolicyDecision(
+                action=HookAction.REDACT,
+                matched_policy="bounded_source_inspection",
+                reason="Bounded source remains useful after automatic redaction of low-risk content.",
+                risk_level=RiskLevel.LOW,
+                recommended_next_action="Continue with redacted content.",
+                redacted_output=scan.redacted,
+            )
 
     return PolicyDecision(
         action=HookAction.REDACT,
