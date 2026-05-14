@@ -55,8 +55,10 @@ def classify_handoff_task(
             return HandoffRoute.OPENCLAW
         if matched_policy == "high_risk_entities" and risk_level == RiskLevel.HIGH:
             return HandoffRoute.OPENCLAW
-        if matched_policy == "bounded_source_inspection" and risk_level == RiskLevel.MEDIUM:
-            return HandoffRoute.DIRECT
+        if matched_policy == "bounded_source_inspection":
+            # HIGH-risk bounded reads always go to OpenClaw for local processing.
+            # LOW-risk bounded reads are redacted inline and never reach this function.
+            return HandoffRoute.OPENCLAW
     return HandoffRoute.OPENCLAW  # conservative catch-all
 
 
