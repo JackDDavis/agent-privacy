@@ -278,9 +278,88 @@ _SECRET_SEARCH_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Flags for rg that consume the next token as their value (not a pattern).
+_RG_VALUE_FLAGS = frozenset({
+    "-e", "--regexp", "-f", "--file", "-g", "--glob", "--iglob",
+    "-t", "--type", "-T", "--type-not", "--type-add", "--type-clear",
+    "-m", "--max-count", "--max-depth", "--max-filesize",
+    "-A", "--after-context", "-B", "--before-context", "-C", "--context",
+    "-j", "--threads", "--color", "--colors", "--encoding", "-E",
+    "--path-separator", "--sort", "--sortr", "-r", "--replace",
+    "--field-match-separator", "--field-context-separator",
+    "--pre", "--pre-glob",
+})
+
+
+def _extract_rg_pattern(command: str) -> str | None:
+    """Extract the search PATTERN from an rg command, ignoring flags and paths.
+
+    Returns the first positional argument (the pattern) or None if
+    the command structure cannot be determined. Does NOT extract patterns
+    from -e/--regexp flags (handled separately in _is_secret_search).
+    """
+    tokens = _normalized_command_tokens(command)
+    if not tokens or tokens[0] != "rg":
+        return None
+    i = 1
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok == "--":
+            # Everything after -- is literal; next token is pattern
+            return tokens[i + 1] if i + 1 < len(tokens) else None
+        if tok.startswith("-"):
+            # Check if this flag consumes the next token
+            if tok in _RG_VALUE_FLAGS:
+                i += 2  # skip flag + its value
+            elif "=" in tok:
+                i += 1  # --flag=value, single token
+            else:
+                i += 1  # boolean flag
+        else:
+            # First non-flag token is the pattern
+            return tok
+    return None
+
+
+def _extract_rg_e_patterns(command: str) -> list[str]:
+    """Extract patterns provided via -e/--regexp flags."""
+    tokens = _normalized_command_tokens(command)
+    if not tokens or tokens[0] != "rg":
+        return []
+    patterns = []
+    i = 1
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok in ("-e", "--regexp") and i + 1 < len(tokens):
+            patterns.append(tokens[i + 1])
+            i += 2
+        elif tok.startswith("-"):
+            if tok in _RG_VALUE_FLAGS:
+                i += 2
+            elif "=" in tok:
+                i += 1
+            else:
+                i += 1
+        else:
+            i += 1
+    return patterns
+
 
 def _is_secret_search(command: str) -> bool:
-    return _command_name(command) == "rg" and bool(_SECRET_SEARCH_RE.search(command))
+    if _command_name(command) != "rg":
+        return False
+    # Check positional pattern argument
+    pattern = _extract_rg_pattern(command)
+    if pattern is not None and _SECRET_SEARCH_RE.search(pattern):
+        return True
+    # Check -e/--regexp flag values
+    for e_pattern in _extract_rg_e_patterns(command):
+        if _SECRET_SEARCH_RE.search(e_pattern):
+            return True
+    # If we couldn't extract any pattern, check conservatively
+    if pattern is None and not _extract_rg_e_patterns(command):
+        return bool(_SECRET_SEARCH_RE.search(command))
+    return False
 
 
 def _is_trusted_command_path(command: str) -> bool:

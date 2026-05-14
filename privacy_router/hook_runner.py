@@ -340,11 +340,13 @@ def handle_tool_output(payload: dict) -> dict:
 # Pre-bash pipeline
 # ---------------------------------------------------------------------------
 
-_RISKY_COMMAND_PATTERNS = [
-    # rg/grep: match standalone secret/token/password keywords but not compound
-    # words like "detect-secrets" (preceded by hyphen) or URL path segments.
-    re.compile(r"\brg\b.*(?<![-/])\b(secrets?|tokens?|passwords?|apikeys?|api_keys?)\b", re.IGNORECASE),
-    re.compile(r"\bgrep\b.*(?<![-/])\b(secrets?|tokens?|passwords?|apikeys?|api_keys?)\b", re.IGNORECASE),
+_SECRET_KEYWORD_RE = re.compile(
+    r"(?<![-/])\b(secrets?|tokens?|passwords?|apikeys?|api_keys?)\b",
+    re.IGNORECASE,
+)
+
+# Patterns that don't need argument parsing (cat, curl).
+_RISKY_COMMAND_PATTERNS_SIMPLE = [
     # cat: match .env (but not .env.example/.env.sample/.env.template/.env.dist),
     # .pem, .key, .secret files, and SSH key files (excluding .pub public keys).
     re.compile(
@@ -366,10 +368,65 @@ _RISKY_COMMAND_PATTERNS = [
     ),
 ]
 
+# Flags for grep that consume the next token as their value.
+_GREP_VALUE_FLAGS = frozenset({
+    "-e", "--regexp", "-f", "--file", "-m", "--max-count",
+    "-A", "--after-context", "-B", "--before-context", "-C", "--context",
+    "--color", "--colours", "--label", "--include", "--exclude",
+    "--exclude-dir", "--include-dir", "-d", "--directories",
+    "-D", "--devices", "--binary-files", "--group-separator",
+})
+
+
+def _extract_grep_pattern(command: str) -> str | None:
+    """Extract the PATTERN argument from a grep command."""
+    tokens = _normalized_command_tokens(command)
+    if not tokens or tokens[0] != "grep":
+        return None
+    i = 1
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok == "--":
+            return tokens[i + 1] if i + 1 < len(tokens) else None
+        if tok.startswith("-") and tok != "-":
+            if tok in _GREP_VALUE_FLAGS:
+                i += 2
+            elif "=" in tok:
+                i += 1
+            else:
+                i += 1
+        else:
+            return tok
+    return None
+
 
 def _structural_risky_match(command: str) -> bool:
-    """Pattern-match only, no scan_text needed."""
-    return any(p.search(command) for p in _RISKY_COMMAND_PATTERNS)
+    """Pattern-match only, no scan_text needed.
+
+    For rg/grep, only matches if the secret keyword appears in the
+    search *pattern* argument, not in path arguments.
+    """
+    # Check simple patterns first (cat, curl).
+    if any(p.search(command) for p in _RISKY_COMMAND_PATTERNS_SIMPLE):
+        return True
+
+    # For rg: use pattern-aware matching.
+    cmd_name = _normalized_command_tokens(command)[0] if _normalized_command_tokens(command) else ""
+    if cmd_name == "rg":
+        from privacy_router.hook_policy import _extract_rg_pattern
+        pattern = _extract_rg_pattern(command)
+        if pattern is not None:
+            return bool(_SECRET_KEYWORD_RE.search(pattern))
+        # Fallback: scan whole command (conservative)
+        return bool(_SECRET_KEYWORD_RE.search(command))
+
+    if cmd_name == "grep":
+        pattern = _extract_grep_pattern(command)
+        if pattern is not None:
+            return bool(_SECRET_KEYWORD_RE.search(pattern))
+        return bool(_SECRET_KEYWORD_RE.search(command))
+
+    return False
 
 
 # Commands whose output is system metadata (usernames, file perms, dates)
