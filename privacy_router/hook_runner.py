@@ -41,8 +41,7 @@ _BARE_PREFIX_RE = re.compile(r"^(allow|redact|handoff)\s*$", re.IGNORECASE)
 
 DEGRADED_PROMPT_MSG = (
     "[PRIVACY FILTER DEGRADED] The privacy filter service is unreachable.\n"
-    "Restart it with:\n"
-    "  cd <privacy-router-dir> && .venv/bin/uvicorn privacy_router.main:app --host 127.0.0.1 --port 8005"
+    "Check the inference server or set PRIVACY_FILTER_HOST to the correct address."
 )
 
 # Fail-open: when service is unreachable, allow through with a warning
@@ -401,7 +400,11 @@ _RISKY_COMMAND_PATTERNS_SIMPLE = [
     ),
     # Input redirection from sensitive files (any path containing .env, .pem, .key, etc.)
     re.compile(
-        r"<\s*(?:\S*\.(?:env\b(?!(?:\.\w+)*\.(?:example|sample|template|dist)\b)|pem\b|key\b)|~/\.(?:aws/credentials|netrc|pgpass|ssh/id_(?:rsa|dsa|ed25519|ecdsa))\b)",
+        r"<\s*(?:"
+        r"\S*\.(?:env\b(?!(?:\.\w+)*\.(?:example|sample|template|dist)\b)|pem\b|key\b)"
+        r"|(?:~|\S+)/\.(?:aws/credentials|netrc|pgpass)"
+        r"|(?:~|\S+)/\.ssh/id_(?:rsa|dsa|ed25519|ecdsa)\b"
+        r")",
         re.IGNORECASE,
     ),
 ]
@@ -409,11 +412,11 @@ _RISKY_COMMAND_PATTERNS_SIMPLE = [
 # Patterns that must be checked per-sub-command (not on the full string)
 # to avoid matching inside echo/printf/documentation text.
 _INLINE_SECRET_RE = re.compile(
-    r"^\s*(?:env\s+)?(?:\w+_)?(?:SECRET|TOKEN|PASSWORD|API_KEY|APIKEY|CREDENTIALS?)\w*=\S+\s+\w",
+    r"^\s*(?:env\s+)?(?:\w+=\S+\s+)*(?:\w+_)?(?:SECRET|TOKEN|PASSWORD|API_KEY|APIKEY|CREDENTIALS?)\w*=\S+\s+\w",
     re.IGNORECASE,
 )
 _EXPORT_SECRET_RE = re.compile(
-    r"^\s*export\s+(?:\w+_)?(?:SECRET|TOKEN|PASSWORD|API_KEY|APIKEY|CREDENTIALS?)\w*=",
+    r"^\s*export\s+(?:\w+=\S+\s+)*(?:\w+_)?(?:SECRET|TOKEN|PASSWORD|API_KEY|APIKEY|CREDENTIALS?)\w*=",
     re.IGNORECASE,
 )
 
