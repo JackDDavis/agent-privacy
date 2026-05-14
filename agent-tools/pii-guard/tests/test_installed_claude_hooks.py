@@ -1,6 +1,10 @@
+from pathlib import Path
+
+_HOME = str(Path.home())
+
 """Installed hook tests for Claude PII hooks.
 
-Tests the thin adapter scripts in /home/jack/.claude/hooks/ by importing them
+Tests the thin adapter scripts in {_HOME}/.claude/hooks/ by importing them
 as modules and simulating hook payloads via mocked stdin.
 """
 import importlib.util
@@ -18,7 +22,7 @@ def _load_hook(path: str, name: str):
     spec.loader.exec_module(mod)
     return mod
 
-_HOOKS_DIR = "/home/jack/.claude/hooks"
+_HOOKS_DIR = f"{_HOME}/.claude/hooks"
 prompt_hook = _load_hook(f"{_HOOKS_DIR}/pii_prompt_hook.py", "claude_prompt_hook")
 pre_bash_hook = _load_hook(f"{_HOOKS_DIR}/pii_pre_bash_hook.py", "claude_pre_bash_hook")
 post_bash_hook = _load_hook(f"{_HOOKS_DIR}/pii_post_bash_hook.py", "claude_post_bash_hook")
@@ -233,7 +237,7 @@ class TestClaudePostBashHook:
         mock_ft = MagicMock()
         resp, code = _run_hook(post_bash_hook, {
             "tool_name": "Read",
-            "tool_input": {"path": "/home/jack/.claude/hooks/pii_prompt_hook.py"},
+            "tool_input": {"path": f"{_HOME}/.claude/hooks/pii_prompt_hook.py"},
             "tool_response": {"output": "hook code"},
         }, capsys, filter_mock=mock_ft)
         mock_ft.assert_not_called()
@@ -267,7 +271,7 @@ class TestClaudePostBashHook:
         mock_ft = MagicMock(return_value=data)
         resp, code = _run_hook(post_bash_hook, {
             "tool_name": "Read",
-            "tool_input": {"path": "/home/jack/.claude/.env"},
+            "tool_input": {"path": f"{_HOME}/.claude/.env"},
             "tool_response": {"output": "API_KEY=secret"},
         }, capsys, filter_mock=mock_ft)
         mock_ft.assert_called_once()
@@ -290,8 +294,8 @@ class TestClaudePostBashHook:
             "tool_input": {"command": "bash .specify/scripts/bash/setup-plan.sh --json 2>&1"},
             "tool_response": {
                 "output": (
-                    "Copied plan template to /home/jack/specs/003-pii-guard-detectors/plan.md\n"
-                    '{"FEATURE_SPEC": "/home/jack/specs/003-pii-guard-detectors/spec.md"}'
+                    f"Copied plan template to {_HOME}/specs/003-pii-guard-detectors/plan.md\n"
+                    f'{"FEATURE_SPEC": f"{_HOME}/specs/003-pii-guard-detectors/spec.md"}'
                 )
             },
         }, capsys, filter_mock=mock_ft)
@@ -316,8 +320,8 @@ class TestClaudePostBashHook:
             "tool_name": "Bash",
             "tool_input": {
                 "command": (
-                    "rtk ls /home/jack/privacy_router/ 2>/dev/null && "
-                    "rtk read /home/jack/privacy_router/hook_runner.py 2>/dev/null | head -60 || "
+                    f"rtk ls {_HOME}/privacy_router/ 2>/dev/null && "
+                    f"rtk read {_HOME}/privacy_router/hook_runner.py 2>/dev/null | head -60 || "
                     'echo "NOT_FOUND"'
                 )
             },
@@ -337,7 +341,7 @@ class TestClaudePostBashHook:
         mock_ft = MagicMock(return_value=data)
         resp, code = _run_hook(post_bash_hook, {
             "tool_name": "Bash",
-            "tool_input": {"command": "rtk read /home/jack/privacy_router/.env"},
+            "tool_input": {"command": f"rtk read {_HOME}/privacy_router/.env"},
             "tool_response": {"output": "API_KEY=placeholder"},
         }, capsys, filter_mock=mock_ft)
         mock_ft.assert_called_once()

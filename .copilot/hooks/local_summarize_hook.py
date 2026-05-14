@@ -1,4 +1,4 @@
-#!/home/jack/privacy-filter/.venv/bin/python
+#!/usr/bin/env python3
 """Copilot CLI preToolUse Bash hook — local summarization via Ollama.
 
 When an agent appends '# summarize' to a read command (e.g. 'cat file.md # summarize'),

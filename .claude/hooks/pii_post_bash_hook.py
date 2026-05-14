@@ -1,8 +1,8 @@
-#!/home/jack/.venvs/shared-tools/bin/python
+#!/usr/bin/env python3
 """Claude PostToolUse hook — thin adapter with CRUD gating on tool_name field.
 
 Adds detect-secrets line redaction on tool output and prompt-injection
-banner prepending for untrusted sources (Outlook MCP / web_fetch / gh).
+banner prepending for untrusted sources.
 """
 import json
 import os
@@ -27,7 +27,10 @@ from pii_guard.hook_runtime import (
 
 AGENT = "claude"
 
-_PATH_RE = re.compile(r'(?:"|\')?(?P<path>/home/jack/[^\s|&;\'"]+|(?:\./)?(?:specs|\.specify)/[^\s|&;\'"]+)')
+_HOME_DIR = str(Path.home())
+_PATH_RE = re.compile(
+    r'(?:"|\')?(?P<path>' + re.escape(_HOME_DIR) + r'/[^\s|&;\'"]+|(?:\./)?(?:specs)/[^\s|&;\'"]+)'
+)
 _READ_COMMAND_RE = re.compile(
     r'(^|[;&|]\s*)(?:rtk\s+)?(?:read|cat|head|tail|sed|rg|grep|ls|find|nl|wc)\b'
 )
@@ -73,7 +76,6 @@ def _is_trusted_speckit_command(command: str) -> bool:
     script = parts[0]
     return (
         script.startswith(".specify/scripts/bash/")
-        or script.startswith("/home/jack/.specify/scripts/bash/")
         or "/.specify/scripts/bash/" in script
     )
 

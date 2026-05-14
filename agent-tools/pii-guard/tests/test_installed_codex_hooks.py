@@ -1,6 +1,6 @@
 """Installed hook tests for Codex PII hooks.
 
-Tests the thin adapter scripts in /home/jack/.codex/hooks/ by importing them
+Tests the thin adapter scripts in _HOME/.codex/hooks/ by importing them
 as modules and simulating hook payloads via mocked stdin.
 """
 import importlib.util
@@ -9,6 +9,9 @@ import json
 import os
 import sys
 from unittest.mock import patch, MagicMock
+
+from pathlib import Path
+_HOME = str(Path.home())
 
 import pytest
 
@@ -19,7 +22,7 @@ def _load_hook(path: str, name: str):
     spec.loader.exec_module(mod)
     return mod
 
-_HOOKS_DIR = "/home/jack/.codex/hooks"
+_HOOKS_DIR = "_HOME/.codex/hooks"
 prompt_hook = _load_hook(f"{_HOOKS_DIR}/pii_prompt_hook.py", "codex_prompt_hook")
 pre_bash_hook = _load_hook(f"{_HOOKS_DIR}/pii_pre_bash_hook.py", "codex_pre_bash_hook")
 post_bash_hook = _load_hook(f"{_HOOKS_DIR}/pii_post_bash_hook.py", "codex_post_bash_hook")
@@ -183,7 +186,7 @@ class TestCodexPreBashHook:
     def test_trusted_operational_read_passes(self, capsys):
         resp, code = _run_hook(pre_bash_hook, {
             "tool_input": {
-                "command": "rtk sed -n '1,120p' /home/jack/agent-tools/pii-guard/PLAN.md"
+                "command": "rtk sed -n '1,120p' _HOME/agent-tools/pii-guard/PLAN.md"
             }
         }, capsys)
         assert resp is None
@@ -224,7 +227,7 @@ class TestCodexPostBashHook:
     def test_trusted_config_read_passes(self, capsys):
         mock_ft = MagicMock()
         resp, code = _run_hook(post_bash_hook, {
-            "tool_input": {"path": "/home/jack/.codex/config.toml"},
+            "tool_input": {"path": "_HOME/.codex/config.toml"},
             "tool_response": {"output": "some config content"},
             "toolName": "Read",
         }, capsys, filter_mock=mock_ft)

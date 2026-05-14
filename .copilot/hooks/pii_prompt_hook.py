@@ -1,4 +1,4 @@
-#!/home/jack/.venvs/shared-tools/bin/python
+#!/usr/bin/env python3
 """Copilot CLI userPromptSubmitted hook — thin adapter delegating to pii_guard.
 
 OVERRIDE: prefix prompt with "1:" to skip the PII check entirely.

@@ -203,12 +203,12 @@ def _p_explicit_handoff():
 # ---------------------------------------------------------------------------
 
 @_s("Tool output", "SKIP — metadata command (ls)",
-    "ls -la /home/jack  →  output with username + timestamps",
+    "ls -la ~  →  output with username + timestamps",
     "First-token check fires before scan; no false-positive PII from ls.")
 def _t_metadata_skip():
     return handle_tool_output({
         "tool_name": "Bash",
-        "tool_input": {"command": "ls -la /home/jack"},
+        "tool_input": {"command": "ls -la ~"},
         "tool_response": (
             "total 48\n"
             "drwxr-xr-x 8 jack jack 4096 Apr 27 12:00 .\n"

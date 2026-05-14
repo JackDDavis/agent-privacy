@@ -1,4 +1,4 @@
-#!/home/jack/.venvs/shared-tools/bin/python
+#!/usr/bin/env python3
 """Claude PreToolUse Bash hook — thin adapter delegating to pii_guard."""
 import json
 import os

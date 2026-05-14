@@ -1,4 +1,4 @@
-#!/home/jack/.venvs/shared-tools/bin/python
+#!/usr/bin/env python3
 """Copilot CLI postToolUse hook — thin adapter with CRUD gating, safe-location, fail-closed.
 
 Adds detect-secrets line redaction and prompt-injection banner for untrusted

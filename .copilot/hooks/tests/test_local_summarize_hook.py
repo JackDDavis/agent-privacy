@@ -6,13 +6,13 @@ Three tiers:
   E2E         — real Ollama + real /filter, exercises the complete pipeline (slow)
 
 Run all:
-    /home/jack/.venvs/shared-tools/bin/pytest tests/ -v
+    pytest tests/ -v
 
 Skip slow e2e (Ollama not required):
-    /home/jack/.venvs/shared-tools/bin/pytest tests/ -v -m "not e2e"
+    pytest tests/ -v -m "not e2e"
 
 Unit only:
-    /home/jack/.venvs/shared-tools/bin/pytest tests/ -v -m unit
+    pytest tests/ -v -m unit
 """
 
 import io
@@ -20,6 +20,8 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+
+_HOME = str(Path.home())
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -30,7 +32,7 @@ sys.path.insert(0, str(HOOKS_DIR))
 import local_summarize_hook as hook  # noqa: E402
 
 HOOK_SCRIPT = HOOKS_DIR / "local_summarize_hook.py"
-HOOK_PYTHON = "/home/jack/privacy-filter/.venv/bin/python"
+HOOK_PYTHON = str(Path(__file__).resolve().parent.parent.parent / ".venv" / "bin" / "python")
 
 # ─── Helpers ──────────────────────────────────────────────────────────────────
 

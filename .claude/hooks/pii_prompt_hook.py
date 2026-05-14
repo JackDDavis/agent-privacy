@@ -1,4 +1,4 @@
-#!/home/jack/.venvs/shared-tools/bin/python
+#!/usr/bin/env python3
 """Claude UserPromptSubmit hook — thin adapter delegating to pii_guard.
 
 Supports allow-prefix bypass (1:) and session resume bypass.

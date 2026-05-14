@@ -1,4 +1,4 @@
-#!/home/jack/.venvs/shared-tools/bin/python
+#!/usr/bin/env python3
 """Copilot CLI agentStop hook — thin adapter. agentStop is Generate → no scan.
 
 Still handles the PII finding flag from prompt hook for backward compat.

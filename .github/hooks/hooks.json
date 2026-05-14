@@ -1,29 +1,30 @@
 {
   "version": 1,
+  "_comment": "Replace <HOME> with your home directory path (e.g., /home/username)",
   "hooks": {
     "userPromptSubmitted": [
       {
         "type": "command",
-        "bash": "/home/jack/.copilot/hooks/pii_prompt_hook.py",
+        "bash": "<HOME>/.copilot/hooks/pii_prompt_hook.py",
         "timeoutSec": 180
       }
     ],
     "preToolUse": [
       {
         "type": "command",
-        "bash": "/home/jack/.copilot/hooks/pii_pre_tool_hook.py",
+        "bash": "<HOME>/.copilot/hooks/pii_pre_tool_hook.py",
         "timeoutSec": 10
       },
       {
         "matcher": "bash",
         "type": "command",
-        "bash": "/home/jack/.copilot/hooks/pii_pre_bash_hook.py",
+        "bash": "<HOME>/.copilot/hooks/pii_pre_bash_hook.py",
         "timeoutSec": 180
       },
       {
         "matcher": "bash",
         "type": "command",
-        "bash": "/home/jack/.copilot/hooks/local_summarize_hook.py",
+        "bash": "<HOME>/.copilot/hooks/local_summarize_hook.py",
         "timeoutSec": 180
       }
     ],
@@ -31,14 +32,14 @@
       {
         "matcher": "bash|view|edit|create",
         "type": "command",
-        "bash": "/home/jack/.copilot/hooks/pii_post_bash_hook.py",
+        "bash": "<HOME>/.copilot/hooks/pii_post_bash_hook.py",
         "timeoutSec": 180
       }
     ],
     "agentStop": [
       {
         "type": "command",
-        "bash": "/home/jack/.copilot/hooks/pii_agent_stop_hook.py",
+        "bash": "<HOME>/.copilot/hooks/pii_agent_stop_hook.py",
         "timeoutSec": 10
       }
     ]

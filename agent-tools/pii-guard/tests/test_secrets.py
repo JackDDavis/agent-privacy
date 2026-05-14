@@ -65,7 +65,7 @@ def test_git_log_does_not_trigger():
     assert is_metadata_command("git log --oneline -20") is True
     assert is_metadata_command("git diff HEAD~1") is True
     assert is_metadata_command("rtk git log") is True
-    assert is_metadata_command("ls -la /home/jack") is True
+    assert is_metadata_command("ls -la ~") is True
     assert is_metadata_command("find . -name '*.py'") is True
     # Non-metadata
     assert is_metadata_command("rm -rf /tmp/x") is False

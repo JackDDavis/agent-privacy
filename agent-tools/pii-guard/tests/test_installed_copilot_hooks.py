@@ -1,6 +1,6 @@
 """Installed hook tests for Copilot PII hooks.
 
-Tests the thin adapter scripts in /home/jack/.copilot/hooks/ by importing them
+Tests the thin adapter scripts in _HOME/.copilot/hooks/ by importing them
 as modules and simulating hook payloads via mocked stdin.
 """
 import importlib.util
@@ -10,6 +10,8 @@ import os
 import sys
 import tempfile
 from pathlib import Path
+
+_HOME = str(Path.home())
 from unittest.mock import patch, MagicMock
 
 import pytest
@@ -20,7 +22,7 @@ def _load_hook(path: str, name: str):
     spec.loader.exec_module(mod)
     return mod
 
-_HOOKS_DIR = "/home/jack/.copilot/hooks"
+_HOOKS_DIR = "_HOME/.copilot/hooks"
 prompt_hook = _load_hook(f"{_HOOKS_DIR}/pii_prompt_hook.py", "copilot_prompt_hook")
 pre_bash_hook = _load_hook(f"{_HOOKS_DIR}/pii_pre_bash_hook.py", "copilot_pre_bash_hook")
 post_bash_hook = _load_hook(f"{_HOOKS_DIR}/pii_post_bash_hook.py", "copilot_post_bash_hook")
@@ -217,7 +219,7 @@ class TestCopilotPostBashHook:
     def test_trusted_path_passes(self, capsys):
         mock_ft = MagicMock()
         resp, code = _run_hook(post_bash_hook, {
-            "tool_input": {"path": "/home/jack/.copilot/hooks/pii_prompt_hook.py"},
+            "tool_input": {"path": "_HOME/.copilot/hooks/pii_prompt_hook.py"},
             "toolResult": {"textResultForLlm": "hook code here"},
             "toolName": "Read",
         }, capsys, filter_mock=mock_ft)
@@ -228,7 +230,7 @@ class TestCopilotPostBashHook:
     def test_trusted_tool_args_path_passes(self, capsys):
         mock_ft = MagicMock()
         resp, code = _run_hook(post_bash_hook, {
-            "toolArgs": {"path": "/home/jack/.copilot/session-state/session-id/plan.md"},
+            "toolArgs": {"path": "_HOME/.copilot/session-state/session-id/plan.md"},
             "toolResult": {"textResultForLlm": "plan content"},
             "toolName": "view",
         }, capsys, filter_mock=mock_ft)

@@ -1,4 +1,4 @@
-#!/home/jack/privacy-filter/.venv/bin/python
+#!/usr/bin/env python3
 """Copilot CLI preToolUse hook — denies tool use when PII was found in the prompt.
 
 Works in tandem with pii_prompt_hook.py (userPromptSubmitted).

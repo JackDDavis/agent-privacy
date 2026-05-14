@@ -11,6 +11,9 @@ from pii_guard.classifier import (
 from pii_guard.locations import is_trusted_read, is_sensitive_file, safe_location_result, extract_path_from_command
 from pii_guard.redaction import safe_redacted, heuristic_redacted, repair_placeholder
 
+from pathlib import Path
+_HOME = str(Path.home())
+
 
 # ── Risk precedence ──────────────────────────────────────────────────────────
 
@@ -289,67 +292,67 @@ class TestCRUDClassification:
 class TestSafeLocation:
     @pytest.mark.unit
     def test_trusted_codex_config(self):
-        result = safe_location_result("/home/jack/.codex/config.toml")
+        result = safe_location_result("_HOME/.codex/config.toml")
         assert result["is_trusted_root"] is True
         assert result["is_sensitive_file"] is False
         assert result["should_scan"] is False
 
     @pytest.mark.unit
     def test_trusted_claude_hook(self):
-        result = safe_location_result("/home/jack/.claude/hooks/some_hook.py")
+        result = safe_location_result("_HOME/.claude/hooks/some_hook.py")
         assert result["should_scan"] is False
 
     @pytest.mark.unit
     def test_trusted_privacy_router_mirror(self):
-        result = safe_location_result("/home/jack/privacy_router/hook_runner.py")
+        result = safe_location_result("_HOME/privacy_router/hook_runner.py")
         assert result["is_trusted_root"] is True
         assert result["should_scan"] is False
 
     @pytest.mark.unit
     def test_sensitive_env_under_trusted(self):
         """Secret file under a trusted root should still be scanned."""
-        result = safe_location_result("/home/jack/.codex/.env")
+        result = safe_location_result("_HOME/.codex/.env")
         assert result["is_trusted_root"] is True
         assert result["is_sensitive_file"] is True
         assert result["should_scan"] is True
 
     @pytest.mark.unit
     def test_sensitive_pem_under_trusted(self):
-        result = safe_location_result("/home/jack/agent-tools/server.pem")
+        result = safe_location_result("_HOME/agent-tools/server.pem")
         assert result["should_scan"] is True
 
     @pytest.mark.unit
     def test_untrusted_path(self):
-        result = safe_location_result("/home/jack/projects/myapp/config.py")
+        result = safe_location_result("_HOME/projects/myapp/config.py")
         assert result["is_trusted_root"] is False
         assert result["should_scan"] is True
 
     @pytest.mark.unit
     def test_trusted_root_no_traversal(self):
-        """Prevent /home/jack/.codex_backup/ from matching /home/jack/.codex/."""
-        assert not is_trusted_read("/home/jack/.codex_backup/something")
+        """Prevent _HOME/.codex_backup/ from matching _HOME/.codex/."""
+        assert not is_trusted_read("_HOME/.codex_backup/something")
 
     @pytest.mark.unit
     def test_sensitive_id_rsa(self):
-        assert is_sensitive_file("/home/jack/.codex/id_rsa")
+        assert is_sensitive_file("_HOME/.codex/id_rsa")
 
     @pytest.mark.unit
     def test_sensitive_ssh_dir(self):
-        assert is_sensitive_file("/home/jack/.ssh/config")
+        assert is_sensitive_file("_HOME/.ssh/config")
 
     @pytest.mark.unit
     def test_env_with_suffix(self):
-        assert is_sensitive_file("/home/jack/.codex/.env.local")
+        assert is_sensitive_file("_HOME/.codex/.env.local")
 
     @pytest.mark.unit
     def test_speckit_root_specs_path_is_trusted(self):
-        result = safe_location_result("/home/jack/specs/001-pii-guard-rehardening/plan.md")
+        result = safe_location_result("_HOME/specs/001-pii-guard-rehardening/plan.md")
         assert result["is_trusted_root"] is True
         assert result["should_scan"] is False
 
     @pytest.mark.unit
     def test_project_specs_path_is_trusted(self):
-        result = safe_location_result("/home/jack/CareerMCP/specs/002-legacy-data-migration/spec.md")
+        result = safe_location_result("_HOME/CareerMCP/specs/002-legacy-data-migration/spec.md")
         assert result["is_trusted_root"] is True
         assert result["should_scan"] is False
 
@@ -367,7 +370,7 @@ class TestSafeLocation:
 
     @pytest.mark.unit
     def test_specify_path_is_trusted(self):
-        result = safe_location_result("/home/jack/CareerMCP/.specify/scripts/bash/setup-plan.sh")
+        result = safe_location_result("_HOME/CareerMCP/.specify/scripts/bash/setup-plan.sh")
         assert result["is_trusted_root"] is True
         assert result["should_scan"] is False
 
@@ -379,7 +382,7 @@ class TestSafeLocation:
 
     @pytest.mark.unit
     def test_sensitive_file_under_specs_still_scanned(self):
-        result = safe_location_result("/home/jack/specs/001-pii-guard-rehardening/.env")
+        result = safe_location_result("_HOME/specs/001-pii-guard-rehardening/.env")
         assert result["is_trusted_root"] is True
         assert result["is_sensitive_file"] is True
         assert result["should_scan"] is True
@@ -387,16 +390,16 @@ class TestSafeLocation:
     @pytest.mark.unit
     def test_leading_space_span_inside_safe_path(self):
         data = {
-            "original": "read /home/jack/.copilot/session-state/session-id/plan.md",
+            "original": "read _HOME/.copilot/session-state/session-id/plan.md",
             "safe_path_ranges": [{"start": 5, "end": 60}],
         }
-        span = {"entity_group": "private_url", "score": 0.9, "word": " /home/jack", "start": 4, "end": 15}
+        span = {"entity_group": "private_url", "score": 0.9, "word": f" {_HOME}", "start": 4, "end": 4 + len(_HOME) + 1}
         assert not has_redactable_pii({"spans": [span], **data})
 
     @pytest.mark.unit
     def test_secret_span_inside_safe_path_is_not_high_risk(self):
         data = {
-            "original": "read /home/jack/.copilot/session-state/196983a7-675b-4bba-862a-5c88588c923c/plan.md",
+            "original": "read _HOME/.copilot/session-state/196983a7-675b-4bba-862a-5c88588c923c/plan.md",
             "safe_path_ranges": [{"start": 5, "end": 83}],
             "spans": [{
                 "entity_group": "secret",
@@ -475,19 +478,19 @@ class TestSafeLocation:
 class TestExtractPathFromCommand:
     @pytest.mark.unit
     def test_cat_absolute_path(self):
-        assert extract_path_from_command("cat /home/jack/.copilot/settings.json") == "/home/jack/.copilot/settings.json"
+        assert extract_path_from_command("cat _HOME/.copilot/settings.json") == "_HOME/.copilot/settings.json"
 
     @pytest.mark.unit
     def test_cat_with_flags(self):
-        assert extract_path_from_command("cat -n /home/jack/.copilot/settings.json") == "/home/jack/.copilot/settings.json"
+        assert extract_path_from_command("cat -n _HOME/.copilot/settings.json") == "_HOME/.copilot/settings.json"
 
     @pytest.mark.unit
     def test_head_command(self):
-        assert extract_path_from_command("head -20 /home/jack/agent-tools/pii-guard/pii_guard/client.py") == "/home/jack/agent-tools/pii-guard/pii_guard/client.py"
+        assert extract_path_from_command("head -20 _HOME/agent-tools/pii-guard/pii_guard/client.py") == "_HOME/agent-tools/pii-guard/pii_guard/client.py"
 
     @pytest.mark.unit
     def test_pipe_returns_none(self):
-        assert extract_path_from_command("cat /home/jack/.copilot/settings.json | grep model") is None
+        assert extract_path_from_command("cat _HOME/.copilot/settings.json | grep model") is None
 
     @pytest.mark.unit
     def test_chain_returns_none(self):
@@ -495,7 +498,7 @@ class TestExtractPathFromCommand:
 
     @pytest.mark.unit
     def test_non_read_command_returns_none(self):
-        assert extract_path_from_command("rm /home/jack/.copilot/settings.json") is None
+        assert extract_path_from_command("rm _HOME/.copilot/settings.json") is None
 
     @pytest.mark.unit
     def test_empty_returns_none(self):
@@ -507,14 +510,14 @@ class TestExtractPathFromCommand:
 
     @pytest.mark.unit
     def test_trusted_path_should_not_scan(self):
-        path = extract_path_from_command("cat /home/jack/.copilot/settings.json")
+        path = extract_path_from_command("cat _HOME/.copilot/settings.json")
         assert path is not None
         loc = safe_location_result(path)
         assert not loc["should_scan"]
 
     @pytest.mark.unit
     def test_sensitive_file_under_trusted_root_should_scan(self):
-        path = extract_path_from_command("cat /home/jack/.copilot/.env")
+        path = extract_path_from_command("cat _HOME/.copilot/.env")
         assert path is not None
         loc = safe_location_result(path)
         assert loc["should_scan"]

@@ -1,4 +1,4 @@
-#!/home/jack/.venvs/shared-tools/bin/python
+#!/usr/bin/env python3
 """Codex UserPromptSubmit hook — thin adapter delegating to pii_guard.
 
 Tiers:
@@ -13,7 +13,7 @@ import sys
 import time
 from pathlib import Path
 
-PII_GUARD_ROOT = Path("/home/jack/privacy-filter/agent-tools/pii-guard")
+PII_GUARD_ROOT = Path(__file__).resolve().parent.parent.parent / "agent-tools" / "pii-guard"
 if str(PII_GUARD_ROOT) not in sys.path:
     sys.path.insert(0, str(PII_GUARD_ROOT))
 

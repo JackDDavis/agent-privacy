@@ -1,4 +1,4 @@
-#!/home/jack/.venvs/shared-tools/bin/python
+#!/usr/bin/env python3
 """Copilot CLI preToolUse Bash hook — thin adapter delegating to pii_guard.
 
 Skips # summarize commands (handled by local_summarize_hook.py).
