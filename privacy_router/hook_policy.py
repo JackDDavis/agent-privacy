@@ -24,12 +24,9 @@ from .hook_models import (
 )
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-UVICORN = REPO_ROOT / ".venv/bin/uvicorn"
-SYSTEMD_UNIT_NAME = "privacy-filter.service"
-SYSTEMD_USER_UNIT_PATH = Path.home() / ".config" / "systemd" / "user" / SYSTEMD_UNIT_NAME
-
-HEALTH_URL = "http://localhost:8005/health"
-FILTER_URL = "http://localhost:8005/filter"
+_FILTER_HOST = os.environ.get("PRIVACY_FILTER_HOST", "http://192.168.136.228:8005")
+HEALTH_URL = f"{_FILTER_HOST}/health"
+FILTER_URL = f"{_FILTER_HOST}/filter"
 
 # Try to import requests-unixsocket for UDS support
 try:
@@ -37,8 +34,6 @@ try:
     _HAS_UDS = True
 except ImportError:
     _HAS_UDS = False
-LOG_PATH = Path("/tmp/privacy-filter.log")
-START_LOCK_PATH = Path("/tmp/privacy-filter-start.lock")
 OPENCLAW_LOCK_PATH = Path("/tmp/openclaw-agent.lock")
 AUDIT_LOG_PATH = Path("/tmp/privacy-hook-decisions.jsonl")
 SESSION_ID_RE = re.compile(r"\b[a-f0-9]{8,}(?:-[a-f0-9]{4,}){1,}\b", re.IGNORECASE)
@@ -136,52 +131,12 @@ def audit_decision(
 
 
 def ensure_server() -> bool:
+    """Check that the remote privacy filter service is reachable."""
     try:
         requests.get(HEALTH_URL, timeout=5).raise_for_status()
         return True
     except Exception:
-        pass
-
-    with START_LOCK_PATH.open("w", encoding="utf-8") as lock_file:
-        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
-        try:
-            requests.get(HEALTH_URL, timeout=5).raise_for_status()
-            return True
-        except Exception:
-            pass
-
-        started = False
-        if shutil.which("systemctl") and SYSTEMD_USER_UNIT_PATH.exists():
-            try:
-                subprocess.run(
-                    ["systemctl", "--user", "start", SYSTEMD_UNIT_NAME],
-                    check=True,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                )
-                started = True
-            except Exception:
-                started = False
-
-        if not started:
-            with LOG_PATH.open("ab") as log_file:
-                subprocess.Popen(
-                    [str(UVICORN), "privacy_router.main:app", "--host", "127.0.0.1", "--port", "8005"],
-                    cwd=REPO_ROOT,
-                    stdout=log_file,
-                    stderr=subprocess.STDOUT,
-                    start_new_session=True,
-                )
-
-        for _ in range(30):
-            time.sleep(1)
-            try:
-                requests.get(HEALTH_URL, timeout=5).raise_for_status()
-                return True
-            except Exception:
-                continue
-
-    return False
+        return False
 
 
 def scan_text(text: str, *, mask: str = "[REDACTED]") -> FilterScanResult:

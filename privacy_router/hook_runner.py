@@ -390,27 +390,32 @@ _RISKY_COMMAND_PATTERNS_SIMPLE = [
     ),
     # Inline environment variable assignments with secret-like names before a command.
     # Catches: API_KEY=value python app.py, SECRET=abc node server.js
-    # Also catches: env API_KEY=value python app.py, export SECRET=value
+    # Also catches: env API_KEY=value python app.py
+    # NOTE: checked per-sub-command in _structural_risky_match to avoid
+    # NOTE: checked per-sub-command in _structural_risky_match to avoid
+    # false positives like 'echo export API_KEY=x'.
+    # find -exec/-xargs reading sensitive files (cat, head, tail, less, more, sed)
     re.compile(
-        r"(?:^|\s)(?:env\s+)?(?:\w+_)?(?:SECRET|TOKEN|PASSWORD|API_KEY|APIKEY|CREDENTIALS?)\w*=\S+\s+\w",
+        r"\bfind\b.*(?:-name\s+['\"]?\*\.(?:env|pem|key|secret)['\"]?).*(?:-exec(?:dir)?\s+(?:cat|head|tail|less|more|sed)\b|(?:-print0\s*\||\|)\s*xargs\s+(?:-0\s+)?(?:cat|head|tail)\b)",
         re.IGNORECASE,
     ),
-    # export with secret-like variable name (standalone or before &&)
+    # Input redirection from sensitive files (any path containing .env, .pem, .key, etc.)
     re.compile(
-        r"\bexport\s+(?:\w+_)?(?:SECRET|TOKEN|PASSWORD|API_KEY|APIKEY|CREDENTIALS?)\w*=",
-        re.IGNORECASE,
-    ),
-    # find -exec/-xargs reading sensitive files (cat, head, tail, less, more)
-    re.compile(
-        r"\bfind\b.*(?:-name\s+['\"]?\*\.(?:env|pem|key|secret)['\"]?).*(?:-exec(?:dir)?\s+(?:cat|head|tail|less|more)\b|xargs\s+(?:cat|head|tail)\b)",
-        re.IGNORECASE,
-    ),
-    # Input redirection from sensitive files (any path containing .env, .pem, etc.)
-    re.compile(
-        r"<\s*(?:\S*\.env\b(?!\.(?:example|sample|template|dist)\b)|~/\.(?:aws/credentials|netrc|pgpass|ssh/id_(?:rsa|dsa|ed25519|ecdsa))\b)",
+        r"<\s*(?:\S*\.(?:env\b(?!(?:\.\w+)*\.(?:example|sample|template|dist)\b)|pem\b|key\b)|~/\.(?:aws/credentials|netrc|pgpass|ssh/id_(?:rsa|dsa|ed25519|ecdsa))\b)",
         re.IGNORECASE,
     ),
 ]
+
+# Patterns that must be checked per-sub-command (not on the full string)
+# to avoid matching inside echo/printf/documentation text.
+_INLINE_SECRET_RE = re.compile(
+    r"^\s*(?:env\s+)?(?:\w+_)?(?:SECRET|TOKEN|PASSWORD|API_KEY|APIKEY|CREDENTIALS?)\w*=\S+\s+\w",
+    re.IGNORECASE,
+)
+_EXPORT_SECRET_RE = re.compile(
+    r"^\s*export\s+(?:\w+_)?(?:SECRET|TOKEN|PASSWORD|API_KEY|APIKEY|CREDENTIALS?)\w*=",
+    re.IGNORECASE,
+)
 
 # Flags for grep that consume the next token as their value.
 _GREP_VALUE_FLAGS = frozenset({
@@ -517,6 +522,11 @@ def _structural_risky_match(command: str) -> bool:
                     return True
                 if pattern is None and not e_patterns and _SECRET_KEYWORD_RE.search(sub_cmd):
                     return True
+
+        # Inline env var or export with secret-like name (per-sub-command
+        # to avoid matching inside echo/printf text).
+        if _INLINE_SECRET_RE.search(sub_cmd) or _EXPORT_SECRET_RE.search(sub_cmd):
+            return True
 
     return False
 
