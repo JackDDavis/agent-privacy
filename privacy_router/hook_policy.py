@@ -62,6 +62,7 @@ _CRUD_READ_COMMANDS = frozenset({
     "jq", "less", "more", "xxd", "strings", "file",
     "wc", "diff", "cut", "sort", "uniq", "curl", "wget",
     "bat", "fd",
+    "env", "printenv",
 })
 _CRUD_WRITE_COMMANDS = frozenset({
     "touch", "mkdir", "rmdir", "rm", "unlink", "mv", "cp",
