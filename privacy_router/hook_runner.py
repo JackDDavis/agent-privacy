@@ -345,7 +345,7 @@ _SECRET_KEYWORD_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Patterns that don't need argument parsing (cat, curl).
+# Patterns that don't need argument parsing (cat, curl, env vars, find).
 _RISKY_COMMAND_PATTERNS_SIMPLE = [
     # cat/diff/less/more/awk: match .env (but not .env.example/.env.sample/.env.template/.env.dist),
     # .pem, .key, .secret files, and SSH key files (excluding .pub public keys).
@@ -386,6 +386,22 @@ _RISKY_COMMAND_PATTERNS_SIMPLE = [
     re.compile(r"\bcurl\b.*(?:-u\b|--user\b|--oauth2-bearer\b)", re.IGNORECASE),
     re.compile(
         r"\bcurl\b.*-[Hh]\s*['\"]?\s*(?:Authorization|X-API-Key|X-Api-Key)\s*:",
+        re.IGNORECASE,
+    ),
+    # Inline environment variable assignments with secret-like names before a command.
+    # Catches: API_KEY=value python app.py, SECRET=abc node server.js
+    re.compile(
+        r"^\s*\b(?:\w+_)?(?:SECRET|TOKEN|PASSWORD|API_KEY|APIKEY|CREDENTIALS?)\w*=\S+\s+\w",
+        re.IGNORECASE,
+    ),
+    # find -exec/-xargs reading sensitive files
+    re.compile(
+        r"\bfind\b.*(?:-name\s+['\"]?\*\.(?:env|pem|key|secret)['\"]?).*(?:-exec\s+cat\b|xargs\s+cat\b)",
+        re.IGNORECASE,
+    ),
+    # Input redirection from sensitive files
+    re.compile(
+        r"<\s*(?:\.env\b|~/\.(?:aws/credentials|netrc|pgpass|ssh/id_(?:rsa|dsa|ed25519|ecdsa))\b)",
         re.IGNORECASE,
     ),
 ]
@@ -559,6 +575,9 @@ def _is_single_metadata_command(command: str) -> bool:
     if not tokens:
         return False
     if tokens[0] in _METADATA_SINGLE_CMDS:
+        # find with -exec or -ok runs subcommands — output is NOT just metadata
+        if tokens[0] == "find" and any(t in ("-exec", "-execdir", "-ok") for t in tokens):
+            return False
         return True
     return len(tokens) >= 2 and (tokens[0], tokens[1]) in _METADATA_TWO_WORD_CMDS
 
