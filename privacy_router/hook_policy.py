@@ -267,10 +267,15 @@ def _is_native_read(command: str) -> bool:
 
 def _is_verification_command(command: str) -> bool:
     tokens = _normalized_command_tokens(command)
-    if any(token in VERIFICATION_COMMANDS for token in tokens):
+    if not tokens:
+        return False
+    cmd = tokens[0]
+    if cmd in VERIFICATION_COMMANDS:
         return True
-    lowered = command.lower()
-    return any(token in lowered for token in VERIFICATION_COMMANDS)
+    # Handle `python -m pytest`, `python -m unittest`, etc.
+    if cmd in ("python", "python3") and len(tokens) >= 3 and tokens[1] == "-m":
+        return tokens[2] in VERIFICATION_COMMANDS
+    return False
 
 
 _SECRET_SEARCH_RE = re.compile(
