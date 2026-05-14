@@ -346,14 +346,24 @@ _RISKY_COMMAND_PATTERNS = [
     re.compile(r"\brg\b.*(?<![-/])\b(secrets?|tokens?|passwords?|apikeys?|api_keys?)\b", re.IGNORECASE),
     re.compile(r"\bgrep\b.*(?<![-/])\b(secrets?|tokens?|passwords?|apikeys?|api_keys?)\b", re.IGNORECASE),
     # cat: match .env (but not .env.example/.env.sample/.env.template/.env.dist),
-    # .pem, .key, .secret files, and SSH key files.
+    # .pem, .key, .secret files, and SSH key files (excluding .pub public keys).
     re.compile(
-        r"\bcat\b.*(?:\.env\b(?!.*\.(?:example|sample|template|dist)\b)|\.(?:pem|key|secret)\b|(?:^|/)(id_rsa|id_dsa|id_ed25519)\b)",
+        r"\bcat\b.*(?:"
+        r"\.env\b(?!(?:\.[\w]+)*\.(?:example|sample|template|dist)\b)"
+        r"|\.(?:pem|key|secret)\b"
+        r"|(?:^|/)(id_rsa|id_dsa|id_ed25519|id_ecdsa)(?!\.pub)\b"
+        r")",
         re.IGNORECASE,
     ),
     # curl: match keywords NOT as intermediate URL path segments (/keyword/).
     # Terminal path segments (/secret) and query params (?token=) still match.
     re.compile(r"\bcurl\b.*\b(secrets?|tokens?|passwords?|apikeys?|api_keys?)\b(?!/)", re.IGNORECASE),
+    # curl: match auth-related flags and headers that carry credentials.
+    re.compile(r"\bcurl\b.*(?:-u\b|--user\b|--oauth2-bearer\b)", re.IGNORECASE),
+    re.compile(
+        r"\bcurl\b.*-[Hh]\s*['\"]?\s*(?:Authorization|X-API-Key|X-Api-Key)\s*:",
+        re.IGNORECASE,
+    ),
 ]
 
 
