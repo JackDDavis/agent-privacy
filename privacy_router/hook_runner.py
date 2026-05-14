@@ -372,6 +372,10 @@ _RISKY_COMMAND_PATTERNS_SIMPLE = [
         r"|~/\.docker/config\.json"
         r"|~/\.npmrc"
         r"|~/\.pypirc"
+        r"|~/\.kube/config"
+        r"|~/\.azure/accessTokens"
+        r"|~/\.config/gcloud/credentials"
+        r"|~/\.terraform\.d/credentials"
         r")\b",
         re.IGNORECASE,
     ),

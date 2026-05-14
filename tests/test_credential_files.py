@@ -70,6 +70,23 @@ class CredentialFileTests(unittest.TestCase):
     def test_vimrc_is_NOT_risky(self):
         self.assertFalse(_structural_risky_match("cat ~/.vimrc"))
 
+    # ===== Infrastructure credential files =====
+    def test_kube_config(self):
+        self.assertTrue(_structural_risky_match("cat ~/.kube/config"))
+
+    def test_azure_access_tokens(self):
+        self.assertTrue(_structural_risky_match("cat ~/.azure/accessTokens.json"))
+
+    def test_gcloud_credentials(self):
+        self.assertTrue(_structural_risky_match("cat ~/.config/gcloud/credentials.db"))
+
+    def test_terraform_credentials(self):
+        self.assertTrue(_structural_risky_match("cat ~/.terraform.d/credentials.tfrc.json"))
+
+    def test_kube_cache_is_NOT_risky(self):
+        """~/.kube/cache is not credentials."""
+        self.assertFalse(_structural_risky_match("cat ~/.kube/cache/something"))
+
 
 if __name__ == "__main__":
     unittest.main()
