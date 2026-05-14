@@ -380,7 +380,6 @@ _RISKY_COMMAND_PATTERNS_SIMPLE = [
         re.IGNORECASE,
     ),
     # curl: match keywords NOT as intermediate URL path segments (/keyword/).
-    # Terminal path segments (/secret) and query params (?token=) still match.
     re.compile(r"\bcurl\b.*\b(secrets?|tokens?|passwords?|apikeys?|api_keys?)\b(?!/)", re.IGNORECASE),
     # curl: match auth-related flags and headers that carry credentials.
     re.compile(r"\bcurl\b.*(?:-u\b|--user\b|--oauth2-bearer\b)", re.IGNORECASE),
@@ -388,26 +387,43 @@ _RISKY_COMMAND_PATTERNS_SIMPLE = [
         r"\bcurl\b.*-[Hh]\s*['\"]?\s*(?:Authorization|X-API-Key|X-Api-Key)\s*:",
         re.IGNORECASE,
     ),
-    # Inline environment variable assignments with secret-like names before a command.
-    # Catches: API_KEY=value python app.py, SECRET=abc node server.js
-    # Also catches: env API_KEY=value python app.py
-    # NOTE: checked per-sub-command in _structural_risky_match to avoid
-    # NOTE: checked per-sub-command in _structural_risky_match to avoid
-    # false positives like 'echo export API_KEY=x'.
-    # find -exec/-xargs reading sensitive files (cat, head, tail, less, more, sed)
-    # xargs supports arbitrary options/args before the reader command.
-    re.compile(
-        r"\bfind\b.*(?:-name\s+['\"]?\*\.(?:env|pem|key|secret)['\"]?).*(?:-exec(?:dir)?\s+(?:cat|head|tail|less|more|sed)\b|(?:-print0\s*\||\|)\s*xargs\s+(?:\S+\s+)*(?:cat|head|tail)\b)",
-        re.IGNORECASE,
-    ),
     # Input redirection from sensitive files (any path containing .env, .pem, .key, etc.)
-    # Excludes .pub public keys for SSH.
     re.compile(
         r"<\s*(?:"
         r"\S*\.(?:env\b(?!(?:\.\w+)*\.(?:example|sample|template|dist)\b)|pem\b|key\b)"
         r"|(?:~|\S+)/\.(?:aws/credentials|netrc|pgpass)"
         r"|(?:~|\S+)/\.ssh/id_(?:rsa|dsa|ed25519|ecdsa)\b(?!\.pub)"
         r")",
+        re.IGNORECASE,
+    ),
+    # Interpreter one-liners reading sensitive files.
+    # python -c 'open(".env")', node -e 'readFileSync(".env")', ruby -e 'File.read("cert.pem")'
+    re.compile(
+        r"\b(?:python3?|node|ruby|perl)\b\s+(?:-c|-e)\s+.*(?:"
+        r"\.env\b(?!(?:\.\w+)*\.(?:example|sample|template|dist)\b)"
+        r"|\.(?:pem|key|secret)\b"
+        r"|/etc/(?:shadow|passwd)\b"
+        r"|id_(?:rsa|dsa|ed25519|ecdsa)\b(?!\.pub)"
+        r"|~/\.(?:aws/credentials|netrc|pgpass|kube/config)"
+        r")",
+        re.IGNORECASE,
+    ),
+]
+
+# Patterns that must match the FULL command string (before sub-command splitting)
+# because they span across pipe boundaries.
+_RISKY_FULL_COMMAND_PATTERNS = [
+    # find -exec/-execdir with any reader (including shell-wrapped: sh -c 'cat')
+    re.compile(
+        r"\bfind\b.*(?:-name\s+['\"]?\*\.(?:env|pem|key|secret)['\"]?).*(?:"
+        r"-exec(?:dir)?\s+(?:cat|head|tail|less|more|sed)\b"
+        r"|-exec(?:dir)?\s+(?:sh|bash)\s+-c\b"
+        r")",
+        re.IGNORECASE,
+    ),
+    # find piped to xargs with any reader
+    re.compile(
+        r"\bfind\b.*(?:-name\s+['\"]?\*\.(?:env|pem|key|secret)['\"]?).*\|\s*xargs\s+(?:\S+\s+)*(?:cat|head|tail|bash|sh)\b",
         re.IGNORECASE,
     ),
 ]
@@ -490,14 +506,21 @@ def _structural_risky_match(command: str) -> bool:
     For rg/grep, only matches if the secret keyword appears in the
     search *pattern* argument, not in path arguments.
     """
+    # Full-command patterns must run BEFORE splitting — they span pipe boundaries
+    # (e.g., find ... | xargs cat).
+    if any(p.search(command) for p in _RISKY_FULL_COMMAND_PATTERNS):
+        return True
+
     from privacy_router.hook_policy import (
         _split_compound_command,
         _extract_rg_pattern,
         _extract_rg_e_patterns,
     )
 
-    # Commands that produce text output — their arguments are not executed.
+    # Commands that produce text output — their arguments are not executed
+    # UNLESS they contain command substitution $(...) or backticks.
     _TEXT_OUTPUT_CMDS = {"echo", "printf", "print", "log"}
+    _CMD_SUBST_RE = re.compile(r"\$\(|`")
 
     for sub_cmd in _split_compound_command(command):
         tokens = _normalized_command_tokens(sub_cmd)
@@ -505,11 +528,15 @@ def _structural_risky_match(command: str) -> bool:
             continue
         cmd_name = tokens[0]
 
-        # Skip text-output commands — their args are documentation, not execution.
+        # Skip text-output commands unless they contain command substitution.
         if cmd_name in _TEXT_OUTPUT_CMDS:
+            if _CMD_SUBST_RE.search(sub_cmd):
+                # Command substitution executes — check the embedded command.
+                if any(p.search(sub_cmd) for p in _RISKY_COMMAND_PATTERNS_SIMPLE):
+                    return True
             continue
 
-        # Check simple patterns (cat .env, curl auth, etc.) per sub-command.
+        # Check simple patterns (cat .env, curl auth, interpreter reads, etc.)
         if any(p.search(sub_cmd) for p in _RISKY_COMMAND_PATTERNS_SIMPLE):
             return True
 
@@ -537,8 +564,7 @@ def _structural_risky_match(command: str) -> bool:
                 if pattern is None and not e_patterns and _SECRET_KEYWORD_RE.search(sub_cmd):
                     return True
 
-        # Inline env var or export with secret-like name (per-sub-command
-        # to avoid matching inside echo/printf text).
+        # Inline env var or export with secret-like name
         if _INLINE_SECRET_RE.search(sub_cmd) or _EXPORT_SECRET_RE.search(sub_cmd):
             return True
 
