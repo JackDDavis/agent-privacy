@@ -394,16 +394,18 @@ _RISKY_COMMAND_PATTERNS_SIMPLE = [
     # NOTE: checked per-sub-command in _structural_risky_match to avoid
     # false positives like 'echo export API_KEY=x'.
     # find -exec/-xargs reading sensitive files (cat, head, tail, less, more, sed)
+    # xargs supports arbitrary options/args before the reader command.
     re.compile(
-        r"\bfind\b.*(?:-name\s+['\"]?\*\.(?:env|pem|key|secret)['\"]?).*(?:-exec(?:dir)?\s+(?:cat|head|tail|less|more|sed)\b|(?:-print0\s*\||\|)\s*xargs\s+(?:-0\s+)?(?:cat|head|tail)\b)",
+        r"\bfind\b.*(?:-name\s+['\"]?\*\.(?:env|pem|key|secret)['\"]?).*(?:-exec(?:dir)?\s+(?:cat|head|tail|less|more|sed)\b|(?:-print0\s*\||\|)\s*xargs\s+(?:\S+\s+)*(?:cat|head|tail)\b)",
         re.IGNORECASE,
     ),
     # Input redirection from sensitive files (any path containing .env, .pem, .key, etc.)
+    # Excludes .pub public keys for SSH.
     re.compile(
         r"<\s*(?:"
         r"\S*\.(?:env\b(?!(?:\.\w+)*\.(?:example|sample|template|dist)\b)|pem\b|key\b)"
         r"|(?:~|\S+)/\.(?:aws/credentials|netrc|pgpass)"
-        r"|(?:~|\S+)/\.ssh/id_(?:rsa|dsa|ed25519|ecdsa)\b"
+        r"|(?:~|\S+)/\.ssh/id_(?:rsa|dsa|ed25519|ecdsa)\b(?!\.pub)"
         r")",
         re.IGNORECASE,
     ),
@@ -411,12 +413,16 @@ _RISKY_COMMAND_PATTERNS_SIMPLE = [
 
 # Patterns that must be checked per-sub-command (not on the full string)
 # to avoid matching inside echo/printf/documentation text.
+# Assignments: handles quoted values (FOO="bar baz"), env -i/--ignore-environment,
+# and multiple preceding assignments. Keyword list is exact (no trailing \w*).
+_SECRET_VAR_NAMES = r"(?:SECRET|TOKEN|PASSWORD|API_KEY|APIKEY|CREDENTIALS?|ACCESS_KEY)"
+_ASSIGN_RE = r"""(?:\w+=['"]?[^'"]*['"]?\s+)"""
 _INLINE_SECRET_RE = re.compile(
-    r"^\s*(?:env\s+)?(?:\w+=\S+\s+)*(?:\w+_)?(?:SECRET|TOKEN|PASSWORD|API_KEY|APIKEY|CREDENTIALS?)\w*=\S+\s+\w",
+    rf"^\s*(?:env\s+(?:-\w+\s+)*)?{_ASSIGN_RE}*(?:\w+_)?{_SECRET_VAR_NAMES}\b=\S+\s+\w",
     re.IGNORECASE,
 )
 _EXPORT_SECRET_RE = re.compile(
-    r"^\s*export\s+(?:\w+=\S+\s+)*(?:\w+_)?(?:SECRET|TOKEN|PASSWORD|API_KEY|APIKEY|CREDENTIALS?)\w*=",
+    rf"^\s*export\s+{_ASSIGN_RE}*(?:\w+_)?{_SECRET_VAR_NAMES}\b=",
     re.IGNORECASE,
 )
 
