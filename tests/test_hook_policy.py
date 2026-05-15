@@ -1,4 +1,5 @@
 import json
+import tempfile
 from pathlib import Path
 
 _HOME = str(Path.home())
@@ -47,6 +48,23 @@ class HookPolicyTests(unittest.TestCase):
             safe_path_ranges=[],
             url_replacements=[],
         )
+
+    def test_load_filter_host_prefers_environment(self):
+        with patch.dict("os.environ", {"PRIVACY_FILTER_HOST": "http://filter.example:8005/"}):
+            self.assertEqual(hook_policy._load_filter_host(), "http://filter.example:8005")
+
+    def test_load_filter_host_uses_local_config(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config_path = Path(tmp) / "config.json"
+            config_path.write_text(json.dumps({"filter_host": "http://filter.example:8005/"}), encoding="utf-8")
+            with patch.dict("os.environ", {}, clear=True), patch.object(hook_policy, "FILTER_CONFIG_PATH", config_path):
+                self.assertEqual(hook_policy._load_filter_host(), "http://filter.example:8005")
+
+    def test_load_filter_host_defaults_to_local_service(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            missing_path = Path(tmp) / "missing.json"
+            with patch.dict("os.environ", {}, clear=True), patch.object(hook_policy, "FILTER_CONFIG_PATH", missing_path):
+                self.assertEqual(hook_policy._load_filter_host(), "http://localhost:8005")
 
     # ------------------------------------------------------------------
     # classify_prompt_policy

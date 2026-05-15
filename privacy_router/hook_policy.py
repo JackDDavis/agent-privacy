@@ -24,7 +24,29 @@ from .hook_models import (
 )
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-_FILTER_HOST = os.environ.get("PRIVACY_FILTER_HOST", "http://192.168.136.228:8005")
+FILTER_CONFIG_PATH = Path.home() / ".config" / "privacy-filter" / "config.json"
+
+
+def _load_filter_host() -> str:
+    host = os.environ.get("PRIVACY_FILTER_HOST")
+    if host:
+        return host.rstrip("/")
+
+    try:
+        raw_config = FILTER_CONFIG_PATH.read_text(encoding="utf-8")
+        config = json.loads(raw_config)
+    except FileNotFoundError:
+        return "http://localhost:8005"
+    except (OSError, json.JSONDecodeError, TypeError):
+        return "http://localhost:8005"
+
+    configured_host = config.get("filter_host") if isinstance(config, dict) else None
+    if isinstance(configured_host, str) and configured_host.strip():
+        return configured_host.strip().rstrip("/")
+    return "http://localhost:8005"
+
+
+_FILTER_HOST = _load_filter_host()
 HEALTH_URL = f"{_FILTER_HOST}/health"
 FILTER_URL = f"{_FILTER_HOST}/filter"
 
@@ -56,6 +78,8 @@ _CRUD_READ_COMMANDS = frozenset({
     "cat", "head", "tail", "grep", "rg", "ag", "awk",
     "jq", "less", "more", "xxd", "strings", "file",
     "wc", "diff", "cut", "sort", "uniq", "curl", "wget",
+    "base64", "od", "hexdump", "openssl", "xargs", "tar", "zip",
+    "gzip", "bzip2", "xz", "zstd", "dd",
     "bat", "fd",
     "env", "printenv",
 })
@@ -202,6 +226,312 @@ def _tokenize_command(command: str) -> list[str]:
         return command.strip().split()
 
 
+def _token_basename(token: str) -> str:
+    return Path(token).name
+
+
+_LEADING_ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+_SHELL_WRAPPERS = frozenset({"sh", "bash", "zsh", "dash", "ash", "ksh"})
+_PRIVILEGE_WRAPPERS = frozenset({"sudo", "doas", "runuser", "su", "chroot", "setpriv"})
+_EXECUTION_MODIFIERS = frozenset({"timeout", "nice", "stdbuf", "nohup", "command", "exec", "time"})
+_SUDO_VALUE_OPTIONS = frozenset({
+    "-u", "--user",
+    "-g", "--group",
+    "-h", "--host",
+    "-p", "--prompt",
+    "-C", "--close-from",
+    "-T", "--command-timeout",
+    "-D", "--chdir",
+})
+_DOAS_VALUE_OPTIONS = frozenset({"-u", "-C"})
+_RUNUSER_VALUE_OPTIONS = frozenset({"-u", "--user", "-g", "--group", "-G", "--supp-group", "-s", "--shell"})
+_SU_VALUE_OPTIONS = frozenset({"-s", "--shell", "-P", "--pty", "-g", "--group", "-G", "--supp-group"})
+_CHROOT_VALUE_OPTIONS = frozenset({"--userspec", "--groups"})
+_SETPRIV_VALUE_OPTIONS = frozenset({
+    "--reuid", "--regid", "--ruid", "--euid", "--rgid", "--egid",
+    "--groups", "--inh-caps", "--ambient-caps",
+    "--bounding-set", "--securebits", "--selinux-label", "--apparmor-profile",
+})
+_SETPRIV_BOOLEAN_OPTIONS = frozenset({"--clear-groups", "--keep-groups", "--init-groups", "--no-new-privs"})
+_TIMEOUT_VALUE_OPTIONS = frozenset({"-k", "--kill-after", "-s", "--signal"})
+_TIME_VALUE_OPTIONS = frozenset({"-f", "--format", "-o", "--output"})
+_MAX_SURFACE_DEPTH = 6
+
+
+def _command_from_tokens(tokens: list[str]) -> str:
+    return shlex.join(tokens)
+
+
+def _strip_leading_assignments(tokens: list[str]) -> list[str]:
+    i = 0
+    while i < len(tokens) and _LEADING_ASSIGNMENT_RE.match(tokens[i]):
+        i += 1
+    return tokens[i:]
+
+
+def _env_split_command(tokens: list[str]) -> str | None:
+    i = 1
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok == "--":
+            return _command_from_tokens(tokens[i + 1:]) if i + 1 < len(tokens) else None
+        if tok in {"-i", "-", "--ignore-environment", "-0", "--null"}:
+            i += 1
+            continue
+        if tok in {"-S", "--split-string"} and i + 1 < len(tokens):
+            suffix = f" {_command_from_tokens(tokens[i + 2:])}" if i + 2 < len(tokens) else ""
+            return f"{tokens[i + 1]}{suffix}"
+        if tok.startswith("--split-string="):
+            suffix = f" {_command_from_tokens(tokens[i + 1:])}" if i + 1 < len(tokens) else ""
+            return f"{tok.split('=', 1)[1]}{suffix}"
+        if tok.startswith("-S") and len(tok) > 2:
+            suffix = f" {_command_from_tokens(tokens[i + 1:])}" if i + 1 < len(tokens) else ""
+            return f"{tok[2:]}{suffix}"
+        if tok in {"-u", "--unset", "-C", "--chdir"}:
+            i += 2
+            continue
+        if tok.startswith("--unset=") or tok.startswith("--chdir="):
+            i += 1
+            continue
+        if tok.startswith("-u") and len(tok) > 2:
+            i += 1
+            continue
+        if _LEADING_ASSIGNMENT_RE.match(tok):
+            i += 1
+            continue
+        return _command_from_tokens(tokens[i:])
+    return None
+
+
+def _shell_wrapped_command(tokens: list[str]) -> str | None:
+    if not tokens or _token_basename(tokens[0]) not in _SHELL_WRAPPERS:
+        return None
+    i = 1
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok == "--":
+            i += 1
+            continue
+        if tok.startswith("-") and "c" in tok[1:] and i + 1 < len(tokens):
+            return tokens[i + 1]
+        i += 1
+    return None
+
+
+def _privilege_wrapped_command(tokens: list[str]) -> str | None:
+    if not tokens or _token_basename(tokens[0]) not in _PRIVILEGE_WRAPPERS:
+        return None
+
+    wrapper = _token_basename(tokens[0])
+    if wrapper in {"su", "runuser"}:
+        for i, tok in enumerate(tokens[1:], start=1):
+            if tok in {"-c", "--command"} and i + 1 < len(tokens):
+                return tokens[i + 1]
+            if tok.startswith("--command="):
+                return tok.split("=", 1)[1]
+
+    if wrapper == "chroot":
+        i = 1
+        while i < len(tokens):
+            tok = tokens[i]
+            if tok == "--":
+                i += 1
+                break
+            if tok in _CHROOT_VALUE_OPTIONS:
+                i += 2
+                continue
+            if any(tok.startswith(f"{opt}=") for opt in _CHROOT_VALUE_OPTIONS):
+                i += 1
+                continue
+            if tok.startswith("-") and tok != "-":
+                i += 1
+                continue
+            i += 1  # NEWROOT
+            break
+        command_tokens = _strip_leading_assignments(tokens[i:])
+        return _command_from_tokens(command_tokens) if command_tokens else None
+
+    if wrapper == "sudo":
+        value_options = _SUDO_VALUE_OPTIONS
+    elif wrapper == "doas":
+        value_options = _DOAS_VALUE_OPTIONS
+    elif wrapper == "runuser":
+        value_options = _RUNUSER_VALUE_OPTIONS
+    elif wrapper == "setpriv":
+        value_options = _SETPRIV_VALUE_OPTIONS
+    else:
+        value_options = _SU_VALUE_OPTIONS
+
+    i = 1
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok == "--":
+            i += 1
+            break
+        if tok in value_options:
+            i += 2
+            continue
+        if any(tok.startswith(f"{opt}=") for opt in value_options if opt.startswith("--")):
+            i += 1
+            continue
+        if wrapper == "setpriv" and tok in _SETPRIV_BOOLEAN_OPTIONS:
+            i += 1
+            continue
+        if wrapper in {"su", "runuser"} and not tok.startswith("-"):
+            i += 1  # user name
+            continue
+        if tok.startswith("-") and tok != "-":
+            i += 1
+            continue
+        break
+
+    command_tokens = _strip_leading_assignments(tokens[i:])
+    return _command_from_tokens(command_tokens) if command_tokens else None
+
+
+def _execution_modifier_command(tokens: list[str]) -> str | None:
+    if not tokens or _token_basename(tokens[0]) not in _EXECUTION_MODIFIERS:
+        return None
+
+    wrapper = _token_basename(tokens[0])
+    i = 1
+
+    if wrapper == "timeout":
+        while i < len(tokens):
+            tok = tokens[i]
+            if tok == "--":
+                i += 1
+                break
+            if tok in _TIMEOUT_VALUE_OPTIONS:
+                i += 2
+                continue
+            if any(tok.startswith(f"{opt}=") for opt in _TIMEOUT_VALUE_OPTIONS if opt.startswith("--")):
+                i += 1
+                continue
+            if tok.startswith("-") and tok != "-":
+                i += 1
+                continue
+            i += 1  # DURATION
+            break
+
+    elif wrapper == "nice":
+        while i < len(tokens):
+            tok = tokens[i]
+            if tok == "--":
+                i += 1
+                break
+            if tok in {"-n", "--adjustment"}:
+                i += 2
+                continue
+            if tok.startswith("--adjustment=") or (tok.startswith("-n") and len(tok) > 2):
+                i += 1
+                continue
+            if tok.startswith("-") and tok != "-":
+                i += 1
+                continue
+            break
+
+    elif wrapper == "stdbuf":
+        while i < len(tokens):
+            tok = tokens[i]
+            if tok == "--":
+                i += 1
+                break
+            if tok.startswith(("-i", "-o", "-e", "--input=", "--output=", "--error=")):
+                i += 1
+                continue
+            if tok.startswith("-") and tok != "-":
+                i += 1
+                continue
+            break
+
+    elif wrapper == "time":
+        while i < len(tokens):
+            tok = tokens[i]
+            if tok == "--":
+                i += 1
+                break
+            if tok in _TIME_VALUE_OPTIONS:
+                i += 2
+                continue
+            if any(tok.startswith(f"{opt}=") for opt in _TIME_VALUE_OPTIONS if opt.startswith("--")):
+                i += 1
+                continue
+            if tok.startswith("-") and tok != "-":
+                i += 1
+                continue
+            break
+
+    else:
+        while i < len(tokens) and tokens[i].startswith("-") and tokens[i] != "-":
+            i += 1
+
+    command_tokens = _strip_leading_assignments(tokens[i:])
+    return _command_from_tokens(command_tokens) if command_tokens else None
+
+
+def expand_execution_surfaces(command: str, *, _depth: int = 0) -> list[str]:
+    """Expand wrappers/env/assignments/shell compounds into executable commands.
+
+    The result is a conservative model of commands that can expose output to
+    the agent. It is not a full shell parser; it normalizes common execution
+    surfaces before command-specific policy checks.
+    """
+    if _depth >= _MAX_SURFACE_DEPTH:
+        return [command]
+
+    surfaces: list[str] = []
+    wrappers = {
+        item.strip()
+        for item in os.environ.get("PRIVACY_COMMAND_WRAPPERS", "").split(",")
+        if item.strip()
+    }
+
+    for part in _split_compound_command(command):
+        tokens = _tokenize_command(part)
+        if not tokens:
+            continue
+
+        while tokens and _token_basename(tokens[0]) in wrappers:
+            tokens = tokens[1:]
+
+        tokens = _strip_leading_assignments(tokens)
+        if not tokens:
+            continue
+
+        if _token_basename(tokens[0]) == "env":
+            env_command = _env_split_command(tokens)
+            if env_command:
+                surfaces.extend(expand_execution_surfaces(env_command, _depth=_depth + 1))
+            continue
+
+        shell_command = _shell_wrapped_command(tokens)
+        if shell_command:
+            surfaces.extend(expand_execution_surfaces(shell_command, _depth=_depth + 1))
+            continue
+
+        privilege_command = _privilege_wrapped_command(tokens)
+        if privilege_command:
+            surfaces.extend(expand_execution_surfaces(privilege_command, _depth=_depth + 1))
+            continue
+
+        modifier_command = _execution_modifier_command(tokens)
+        if modifier_command:
+            surfaces.extend(expand_execution_surfaces(modifier_command, _depth=_depth + 1))
+            continue
+
+        surfaces.append(_command_from_tokens(tokens))
+
+    return surfaces or [command]
+
+
+def _unwrap_env_tokens(tokens: list[str]) -> list[str]:
+    if not tokens or _token_basename(tokens[0]) != "env":
+        return _strip_leading_assignments(tokens)
+    env_command = _env_split_command(tokens)
+    return _normalized_command_tokens(env_command) if env_command else tokens
+
+
 _SHELL_CHAIN_RE = re.compile(r"\s*(?:&&|\|\||[;|])\s*")
 
 
@@ -274,16 +604,24 @@ def _normalized_command_tokens(command: str) -> list[str]:
         for item in os.environ.get("PRIVACY_COMMAND_WRAPPERS", "").split(",")
         if item.strip()
     }
-    while tokens and tokens[0] in wrappers:
+    while tokens and _token_basename(tokens[0]) in wrappers:
         tokens = tokens[1:]
-    if len(tokens) >= 3 and tokens[0] in {"bash", "sh"} and tokens[1] in {"-c", "-lc"}:
-        return _normalized_command_tokens(tokens[2])
+    tokens = _unwrap_env_tokens(tokens)
+    shell_command = _shell_wrapped_command(tokens)
+    if shell_command:
+        return _normalized_command_tokens(shell_command)
+    privilege_command = _privilege_wrapped_command(tokens)
+    if privilege_command:
+        return _normalized_command_tokens(privilege_command)
+    modifier_command = _execution_modifier_command(tokens)
+    if modifier_command:
+        return _normalized_command_tokens(modifier_command)
     return tokens
 
 
 def _command_name(command: str) -> str:
     tokens = _normalized_command_tokens(command)
-    return tokens[0] if tokens else ""
+    return _token_basename(tokens[0]) if tokens else ""
 
 
 def _is_bounded_read(command: str) -> bool:
@@ -309,7 +647,7 @@ def _is_single_verification_command(command: str) -> bool:
     tokens = _normalized_command_tokens(command)
     if not tokens:
         return False
-    cmd = tokens[0]
+    cmd = _token_basename(tokens[0])
     if cmd in VERIFICATION_COMMANDS:
         return True
     # Handle `python -m pytest`, `python -m unittest`, etc.
@@ -435,20 +773,18 @@ def classify_crud_operation(command: str) -> str:
     ``sed`` without ``-i`` is "read" (stream output is returned to Claude).
     A bare ``bash -c`` or ``python -c`` that isn't further unwrapped is "unknown".
     """
-    sub_commands = _split_compound_command(command)
-    if len(sub_commands) <= 1:
-        return _classify_single_crud(command)
+    surfaces = expand_execution_surfaces(command)
+    if not surfaces:
+        return "unknown"
 
-    # For compound commands, the most sensitive classification wins.
-    # Priority: read > unknown > execute > write
     priority = {"read": 3, "unknown": 2, "execute": 1, "write": 0}
     best = "write"
-    for sub_cmd in sub_commands:
-        result = _classify_single_crud(sub_cmd)
+    for surface in surfaces:
+        result = _classify_single_crud(surface)
         if priority.get(result, 0) > priority.get(best, 0):
             best = result
         if best == "read":
-            break  # Can't get higher than read
+            break
     return best
 
 
@@ -458,7 +794,7 @@ def _classify_single_crud(command: str) -> str:
     if not tokens:
         return "unknown"
 
-    cmd = tokens[0]
+    cmd = _token_basename(tokens[0])
 
     # sed special-case: -i flag makes it an in-place write, not a read
     if cmd == "sed":

@@ -163,6 +163,29 @@ class InputRedirectionTests(unittest.TestCase):
         self.assertFalse(_structural_risky_match("python < .env.example"))
 
 
+class InterpreterSensitiveReadTests(unittest.TestCase):
+    """Interpreter inline-code forms that read sensitive files are risky."""
+
+    def test_python_heredoc_dash_reads_env(self):
+        command = "python - <<'PY'\nprint(open('.env').read())\nPY"
+        self.assertTrue(_structural_risky_match(command))
+
+    def test_python_heredoc_reads_env_with_pathlib(self):
+        command = "python <<'PY'\nfrom pathlib import Path\nprint(Path('.env').read_text())\nPY"
+        self.assertTrue(_structural_risky_match(command))
+
+    def test_node_print_flag_reads_env(self):
+        self.assertTrue(_structural_risky_match(
+            'node -p \'require("fs").readFileSync(".env", "utf8")\''
+        ))
+
+    def test_perl_ne_reads_env_argument(self):
+        self.assertTrue(_structural_risky_match("perl -ne 'print' .env"))
+
+    def test_python_script_invocation_is_not_structurally_risky(self):
+        self.assertFalse(_structural_risky_match("python manage.py check"))
+
+
 class IntegrationTests(unittest.TestCase):
     """Integration tests through handle_pre_bash."""
 

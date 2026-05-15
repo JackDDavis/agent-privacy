@@ -1,10 +1,14 @@
 """
-Tests for extended sensitive file detection: diff, less, more, awk + /etc/shadow.
+Tests for extended sensitive file detection: common readers + /etc/shadow.
 
 These extend the structural risky match to cover commands beyond cat that
 can read sensitive files.
 """
+import json
+import subprocess
+import sys
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from privacy_router.hook_runner import _structural_risky_match, handle_pre_bash
@@ -62,6 +66,149 @@ class AwkSensitiveFileTests(unittest.TestCase):
 
     def test_awk_normal_is_NOT_risky(self):
         self.assertFalse(_structural_risky_match("awk '{print $1}' data.csv"))
+
+
+class SensitiveReadCommandSetTests(unittest.TestCase):
+    """Every read command that can dump sensitive files should be guarded."""
+
+    def test_common_readers_env_are_risky(self):
+        commands = [
+            "head .env",
+            "tail .env",
+            "/usr/bin/head .env",
+            "FOO=bar /usr/bin/head .env",
+            "sudo FOO=bar /usr/bin/head .env",
+            "runuser -u root -- /usr/bin/head .env",
+            "runuser root -c \"head .env\"",
+            "runuser -u root -c \"head .env\"",
+            "su root -c \"head .env\"",
+            "chroot / /usr/bin/head .env",
+            "setpriv --reuid 0 /usr/bin/head .env",
+            "setpriv --reuid 0 --regid 0 --clear-groups /usr/bin/head .env",
+            "timeout 5 /usr/bin/head .env",
+            "nice -n 10 /usr/bin/head .env",
+            "stdbuf -o0 /usr/bin/head .env",
+            "nohup /usr/bin/head .env",
+            "command /usr/bin/head .env",
+            "exec /usr/bin/head .env",
+            "time /usr/bin/head .env",
+            "env FOO=bar /usr/bin/head .env",
+            "env -S \"/usr/bin/head .env\"",
+            "env -S/usr/bin/head .env",
+            "env --split-string=\"/usr/bin/head .env\"",
+            "env -S \"FOO=bar /usr/bin/head .env\"",
+            "env -S \"echo ok && head .env\"",
+            "sed -n p .env",
+            "sed -e p .env",
+            "grep . .env",
+            "grep -etoken .env",
+            "grep --regexp=token .env",
+            "rg . .env",
+            "rg -etoken .env",
+            "rg --regexp=token .env",
+            "cut -d= -f1 .env",
+        ]
+        for command in commands:
+            with self.subTest(command=command):
+                self.assertTrue(_structural_risky_match(command))
+
+    def test_common_readers_key_files_are_risky(self):
+        commands = [
+            "strings private.key",
+            "xxd private.key",
+            "base64 .env",
+            "od -c .env",
+            "hexdump -C private.key",
+            "openssl rsa -in private.key -text -noout",
+            "xargs -a .env cat",
+            "xargs --arg-file=.env cat",
+            "tar -cf - .env",
+            "zip - .env",
+            "gzip -c .env",
+            "sudo --preserve-env=FOO FOO=bar /usr/bin/gzip -c .env",
+            "/usr/bin/env FOO=bar /usr/bin/gzip -c .env",
+            "/usr/bin/env -S \"/usr/bin/gzip -c .env\"",
+            "bzip2 -c .env",
+            "xz -c .env",
+            "zstd -c .env",
+            "cp .env /dev/stdout",
+            "cp .env /dev/fd/1",
+            "install -m 600 .env /dev/stdout",
+            "rsync .env /dev/stdout",
+            "dd if=.env bs=1 count=20",
+            "dd if=.env of=/dev/fd/1 bs=1 count=20",
+            "cp .env /proc/self/fd/2",
+            "dd if=.env of=/dev/stderr bs=1 count=20",
+            "head cert.pem",
+            "tail app.secret",
+        ]
+        for command in commands:
+            with self.subTest(command=command):
+                self.assertTrue(_structural_risky_match(command))
+
+    def test_template_and_public_key_reads_are_not_risky(self):
+        commands = [
+            "head .env.example",
+            "tail .env.local.example",
+            "sed -n p .env.template",
+            "grep . .env.sample",
+            "rg . .env.dist",
+            "xxd ~/.ssh/id_rsa.pub",
+            "base64 .env.example",
+            "hexdump -C ~/.ssh/id_rsa.pub",
+            "openssl version",
+            "tar -cf archive.tar .env",
+            "zip archive.zip .env",
+            "gzip .env",
+            "cp .env backup.env",
+            "install -m 600 .env backup.env",
+            "rsync .env backup.env",
+            "dd if=.env of=backup.env bs=1 count=20",
+        ]
+        for command in commands:
+            with self.subTest(command=command):
+                self.assertFalse(_structural_risky_match(command))
+
+    def test_grep_and_rg_env_pattern_in_normal_paths_is_not_risky(self):
+        commands = [
+            "grep .env README.md",
+            "rg .env src/",
+        ]
+        for command in commands:
+            with self.subTest(command=command):
+                self.assertFalse(_structural_risky_match(command))
+
+    def test_sensitive_glob_filters_are_risky(self):
+        commands = [
+            "rg --glob .env TODO .",
+            "rg --glob=.env TODO .",
+            "grep --include=.env TODO .",
+            "grep --include .env TODO .",
+        ]
+        for command in commands:
+            with self.subTest(command=command):
+                self.assertTrue(_structural_risky_match(command))
+
+    def test_normal_glob_filters_are_not_risky(self):
+        commands = [
+            "rg --glob '*.py' TODO .",
+            "grep --include '*.py' TODO .",
+        ]
+        for command in commands:
+            with self.subTest(command=command):
+                self.assertFalse(_structural_risky_match(command))
+
+    def test_sed_in_place_edit_is_not_pre_bash_risky(self):
+        self.assertFalse(_structural_risky_match("sed -i -e s/a/b/ .env"))
+        result = handle_pre_bash({"tool_input": {"command": "sed -i -e s/a/b/ .env"}})
+        self.assertEqual(result, {})
+
+    def test_command_substitution_readers_are_risky(self):
+        self.assertTrue(_structural_risky_match("echo $(head .env)"))
+        self.assertTrue(_structural_risky_match("printf '%s' `strings private.key`"))
+        self.assertTrue(_structural_risky_match("echo $(base64 .env)"))
+        self.assertTrue(_structural_risky_match("echo $(tar -cf - .env)"))
+        self.assertTrue(_structural_risky_match("echo $(gzip -c .env)"))
 
 
 class EtcShadowPasswdTests(unittest.TestCase):
@@ -124,6 +271,24 @@ class PreBashExtendedIntegration(unittest.TestCase):
         _scan.return_value = _make_clean_scan()
         result = handle_pre_bash({"tool_input": {"command": "diff file1.txt file2.txt"}})
         self.assertEqual(result, {})
+
+
+class InstalledCodexPreBashHookTests(unittest.TestCase):
+    """Smoke-test the repo-installed Codex adapter path, not just internals."""
+
+    def test_installed_codex_hook_blocks_sensitive_reader(self):
+        hook = Path(__file__).resolve().parents[1] / ".codex" / "hooks" / "pii_pre_bash_hook.py"
+        proc = subprocess.run(
+            [sys.executable, str(hook)],
+            input=json.dumps({"tool_input": {"command": "head .env"}}),
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0)
+        result = json.loads(proc.stdout)
+        self.assertFalse(result.get("continue", True))
+        self.assertIn("PII GUARD", result["stopReason"])
 
 
 def _make_clean_scan():

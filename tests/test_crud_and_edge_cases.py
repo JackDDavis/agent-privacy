@@ -30,6 +30,52 @@ class CrudClassificationEdgeCases(unittest.TestCase):
     def test_head_is_read(self):
         self.assertEqual(classify_crud_operation("head -n 10 file.txt"), "read")
 
+    def test_env_wrapped_absolute_head_is_read(self):
+        self.assertEqual(classify_crud_operation("env FOO=bar /usr/bin/head file.txt"), "read")
+
+    def test_assignment_prefixed_absolute_head_is_read(self):
+        self.assertEqual(classify_crud_operation("FOO=bar /usr/bin/head file.txt"), "read")
+
+    def test_sudo_assignment_absolute_head_is_read(self):
+        self.assertEqual(classify_crud_operation("sudo FOO=bar /usr/bin/head file.txt"), "read")
+
+    def test_user_context_wrapped_head_is_read(self):
+        commands = [
+            "runuser -u root -- /usr/bin/head file.txt",
+            'runuser root -c "head file.txt"',
+            'runuser -u root -c "head file.txt"',
+            'su root -c "head file.txt"',
+            "chroot / /usr/bin/head file.txt",
+            "setpriv --reuid 0 /usr/bin/head file.txt",
+            "setpriv --reuid 0 --regid 0 --clear-groups /usr/bin/head file.txt",
+        ]
+        for command in commands:
+            with self.subTest(command=command):
+                self.assertEqual(classify_crud_operation(command), "read")
+
+    def test_execution_modifier_wrapped_head_is_read(self):
+        commands = [
+            "timeout 5 /usr/bin/head file.txt",
+            "nice -n 10 /usr/bin/head file.txt",
+            "stdbuf -o0 /usr/bin/head file.txt",
+            "nohup /usr/bin/head file.txt",
+            "command /usr/bin/head file.txt",
+            "exec /usr/bin/head file.txt",
+            "time /usr/bin/head file.txt",
+        ]
+        for command in commands:
+            with self.subTest(command=command):
+                self.assertEqual(classify_crud_operation(command), "read")
+
+    def test_env_split_absolute_head_is_read(self):
+        self.assertEqual(classify_crud_operation('env -S "/usr/bin/head file.txt"'), "read")
+
+    def test_env_split_assignment_absolute_head_is_read(self):
+        self.assertEqual(classify_crud_operation('env -S "FOO=bar /usr/bin/head file.txt"'), "read")
+
+    def test_env_split_compound_prefers_read(self):
+        self.assertEqual(classify_crud_operation('env -S "echo ok && head file.txt"'), "read")
+
     def test_tail_is_read(self):
         self.assertEqual(classify_crud_operation("tail -f log.txt"), "read")
 

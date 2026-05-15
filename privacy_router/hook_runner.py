@@ -24,6 +24,7 @@ from .hook_policy import (
     _is_verification_command,
     _is_secret_search,
     _is_bounded_read,
+    expand_execution_surfaces,
     route_to_local_agent,
     shape_return_payload,
     load_local_agent_config,
@@ -453,6 +454,287 @@ _GREP_VALUE_FLAGS = frozenset({
 })
 
 
+_RG_VALUE_FLAGS_FOR_PATHS = frozenset({
+    "-e", "--regexp", "-f", "--file", "-g", "--glob", "--iglob",
+    "-t", "--type", "-T", "--type-not", "--type-add", "--type-clear",
+    "-m", "--max-count", "--max-depth", "--max-filesize",
+    "-A", "--after-context", "-B", "--before-context", "-C", "--context",
+    "-j", "--threads", "--color", "--colors", "--encoding", "-E",
+    "--path-separator", "--sort", "--sortr", "-r", "--replace",
+    "--field-match-separator", "--field-context-separator",
+    "--pre", "--pre-glob",
+})
+
+_READERS_WITH_PATH_OUTPUT = frozenset({
+    "cat", "head", "tail", "grep", "rg", "ag", "awk", "sed",
+    "less", "more", "xxd", "strings", "diff", "cut", "bat",
+    "base64", "od", "hexdump", "openssl", "xargs", "tar", "zip",
+    "gzip", "bzip2", "xz", "zstd", "cp", "install", "rsync", "dd",
+})
+
+_SED_VALUE_FLAGS = frozenset({"-e", "--expression", "-f", "--file"})
+_AWK_VALUE_FLAGS = frozenset({"-f", "--file", "-v"})
+_BASE64_VALUE_FLAGS = frozenset({"-w", "--wrap"})
+_OD_VALUE_FLAGS = frozenset({
+    "-A", "--address-radix", "-j", "--skip-bytes", "-N", "--read-bytes",
+    "-S", "--strings", "-t", "--format", "-w", "--width",
+})
+_HEXDUMP_VALUE_FLAGS = frozenset({"-e", "--format", "-f", "--format-file", "-n", "--length", "-s", "--skip"})
+_XARGS_ARG_FILE_FLAGS = frozenset({"-a", "--arg-file"})
+_RG_FILTER_FLAGS = frozenset({"-g", "--glob", "--iglob"})
+_GREP_FILTER_FLAGS = frozenset({"--include", "--exclude"})
+_INSTALL_VALUE_FLAGS = frozenset({"-m", "--mode", "-o", "--owner", "-g", "--group", "-t", "--target-directory"})
+_RSYNC_VALUE_FLAGS = frozenset({"-e", "--rsh", "--rsync-path", "--out-format", "--log-file", "--backup-dir", "--suffix"})
+_MODEL_VISIBLE_TARGETS = frozenset({
+    "-",
+    "/dev/stdout",
+    "/dev/stderr",
+    "/dev/fd/1",
+    "/dev/fd/2",
+    "/proc/self/fd/1",
+    "/proc/self/fd/2",
+    "/proc/1/fd/1",
+    "/proc/1/fd/2",
+})
+
+_SENSITIVE_FILE_RE = re.compile(
+    r"(?:"
+    r"(?<![\w.-])\.env\b(?!(?:\.[\w-]+)*\.(?:example|sample|template|dist)\b)"
+    r"|\.(?:pem|key|secret)\b"
+    r"|(?:^|/)id_(?:rsa|dsa|ed25519|ecdsa)(?!\.pub)\b"
+    r"|/etc/(?:shadow|passwd)\b"
+    r"|(?:^|/)\.(?:aws/credentials|netrc|pgpass|my\.cnf|npmrc|pypirc|kube/config)\b"
+    r"|(?:^|/)\.docker/config\.json\b"
+    r"|(?:^|/)\.azure/accessTokens\b"
+    r"|(?:^|/)\.config/gcloud/credentials\b"
+    r"|(?:^|/)\.terraform\.d/credentials\b"
+    r")",
+    re.IGNORECASE,
+)
+
+_INTERPRETER_READ_EXPR_RE = re.compile(
+    r"\b(?:open\s*\(|Path\s*\(|read_text\s*\(|read_bytes\s*\(|readFileSync\s*\(|"
+    r"createReadStream\s*\(|File\.read\s*\(|IO\.read\s*\()",
+    re.IGNORECASE,
+)
+
+
+def _positional_tokens(tokens: list[str], value_flags: frozenset[str]) -> list[str]:
+    """Return command arguments that are not options or option values."""
+    args: list[str] = []
+    i = 1
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok == "--":
+            args.extend(tokens[i + 1:])
+            break
+        if tok.startswith("-") and tok != "-":
+            if tok in value_flags:
+                i += 2
+            else:
+                i += 1
+            continue
+        args.append(tok)
+        i += 1
+    return args
+
+
+def _has_inline_regexp_flag(tokens: list[str]) -> bool:
+    return any(
+        tok in {"-e", "--regexp"}
+        or tok.startswith("-e")
+        or tok.startswith("--regexp=")
+        for tok in tokens[1:]
+    )
+
+
+def _flag_values(tokens: list[str], flags: frozenset[str]) -> list[str]:
+    values: list[str] = []
+    i = 1
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok in flags and i + 1 < len(tokens):
+            values.append(tokens[i + 1])
+            i += 2
+            continue
+        for flag in flags:
+            if tok.startswith(f"{flag}="):
+                values.append(tok.split("=", 1)[1])
+                break
+            if flag.startswith("-") and len(flag) == 2 and tok.startswith(flag) and len(tok) > 2:
+                values.append(tok[2:])
+                break
+        i += 1
+    return values
+
+
+def _search_filters_target_sensitive_file(cmd_name: str, tokens: list[str]) -> bool:
+    if cmd_name == "rg":
+        return any(_is_sensitive_file_token(value) for value in _flag_values(tokens, _RG_FILTER_FLAGS))
+    if cmd_name == "grep":
+        return any(_is_sensitive_file_token(value) for value in _flag_values(tokens, _GREP_FILTER_FLAGS))
+    return False
+
+
+def _tar_stdout_paths(tokens: list[str]) -> list[str]:
+    for i, tok in enumerate(tokens[1:], start=1):
+        if tok in {"-f", "--file"} and i + 1 < len(tokens):
+            return tokens[i + 2:] if tokens[i + 1] == "-" else []
+        if tok == "--file=-":
+            return tokens[i + 1:]
+        if tok.startswith("--file="):
+            return tokens[i + 1:] if tok.split("=", 1)[1] == "-" else []
+        if "f" in tok.lstrip("-") and i + 1 < len(tokens):
+            return tokens[i + 2:] if tokens[i + 1] == "-" else []
+    return []
+
+
+def _zip_stdout_paths(tokens: list[str]) -> list[str]:
+    args = _positional_tokens(tokens, frozenset())
+    if not args or args[0] != "-":
+        return []
+    return args[1:]
+
+
+def _command_basename(token: str) -> str:
+    return Path(token).name
+
+
+def _compressor_stdout_paths(tokens: list[str]) -> list[str]:
+    if not any(tok in {"-c", "--stdout", "--to-stdout"} or (tok.startswith("-") and "c" in tok[1:]) for tok in tokens[1:]):
+        return []
+    return _positional_tokens(tokens, frozenset())
+
+
+def _copy_to_stdout_paths(tokens: list[str], value_flags: frozenset[str]) -> list[str]:
+    args = _positional_tokens(tokens, value_flags)
+    if len(args) < 2 or args[-1] not in _MODEL_VISIBLE_TARGETS:
+        return []
+    return args[:-1]
+
+
+def _dd_stdout_paths(tokens: list[str]) -> list[str]:
+    input_path = None
+    output_path = None
+    for tok in tokens[1:]:
+        if tok.startswith("if="):
+            input_path = tok.split("=", 1)[1]
+        elif tok.startswith("of="):
+            output_path = tok.split("=", 1)[1]
+    if input_path and (output_path is None or output_path in _MODEL_VISIBLE_TARGETS):
+        return [input_path]
+    return []
+
+
+def _path_tokens_for_reader(cmd_name: str, tokens: list[str]) -> list[str]:
+    """Return tokens that represent file path operands for read commands."""
+    if cmd_name in {"rg", "grep"}:
+        value_flags = _RG_VALUE_FLAGS_FOR_PATHS if cmd_name == "rg" else _GREP_VALUE_FLAGS
+        args = _positional_tokens(tokens, value_flags)
+        has_explicit_pattern = _has_inline_regexp_flag(tokens)
+        return args if has_explicit_pattern else args[1:]
+
+    if cmd_name == "sed":
+        if any(t.startswith("-i") or t == "-i" for t in tokens[1:]):
+            return []
+        args = _positional_tokens(tokens, _SED_VALUE_FLAGS)
+        has_script_flag = any(t in _SED_VALUE_FLAGS or t.startswith("-e") or t.startswith("--expression=") for t in tokens[1:])
+        return args if has_script_flag else args[1:]
+
+    if cmd_name == "awk":
+        args = _positional_tokens(tokens, _AWK_VALUE_FLAGS)
+        return args[1:]
+
+    if cmd_name == "base64":
+        return _positional_tokens(tokens, _BASE64_VALUE_FLAGS)
+
+    if cmd_name == "od":
+        return _positional_tokens(tokens, _OD_VALUE_FLAGS)
+
+    if cmd_name == "hexdump":
+        return _positional_tokens(tokens, _HEXDUMP_VALUE_FLAGS)
+
+    if cmd_name == "openssl":
+        paths = []
+        for i, tok in enumerate(tokens):
+            if tok == "-in" and i + 1 < len(tokens):
+                paths.append(tokens[i + 1])
+            elif tok.startswith("-in="):
+                paths.append(tok.split("=", 1)[1])
+        return paths
+
+    if cmd_name == "xargs":
+        return _flag_values(tokens, _XARGS_ARG_FILE_FLAGS)
+
+    if cmd_name == "tar":
+        return _tar_stdout_paths(tokens)
+
+    if cmd_name == "zip":
+        return _zip_stdout_paths(tokens)
+
+    if cmd_name in {"gzip", "bzip2", "xz", "zstd"}:
+        return _compressor_stdout_paths(tokens)
+
+    if cmd_name == "cp":
+        return _copy_to_stdout_paths(tokens, frozenset())
+
+    if cmd_name == "install":
+        return _copy_to_stdout_paths(tokens, _INSTALL_VALUE_FLAGS)
+
+    if cmd_name == "rsync":
+        return _copy_to_stdout_paths(tokens, _RSYNC_VALUE_FLAGS)
+
+    if cmd_name == "dd":
+        return _dd_stdout_paths(tokens)
+
+    return _positional_tokens(tokens, frozenset())
+
+
+def _is_sensitive_file_token(token: str) -> bool:
+    return token != "-" and bool(_SENSITIVE_FILE_RE.search(token))
+
+
+def _command_reads_sensitive_file(command: str) -> bool:
+    """Detect read commands whose path operands name sensitive files."""
+    tokens = _normalized_command_tokens(command)
+    if not tokens:
+        return False
+    cmd_name = _command_basename(tokens[0])
+    if cmd_name not in _READERS_WITH_PATH_OUTPUT:
+        return False
+    if _search_filters_target_sensitive_file(cmd_name, tokens):
+        return True
+    return any(_is_sensitive_file_token(tok) for tok in _path_tokens_for_reader(cmd_name, tokens))
+
+
+def _interpreter_inline_reads_sensitive_file(command: str) -> bool:
+    """Detect interpreter inline-code/heredoc forms that read sensitive files."""
+    tokens = _normalized_command_tokens(command)
+    if not tokens:
+        return False
+    cmd_name = _command_basename(tokens[0])
+    if cmd_name not in {"python", "python3", "node", "ruby", "perl"}:
+        return False
+    if not _SENSITIVE_FILE_RE.search(command):
+        return False
+
+    if cmd_name == "perl" and any(tok.startswith("-") and "n" in tok and "e" in tok for tok in tokens[1:]):
+        return True
+
+    has_inline_code = any(tok in {"-c", "-e", "-p"} for tok in tokens[1:]) or "<<" in command
+    return has_inline_code and bool(_INTERPRETER_READ_EXPR_RE.search(command))
+
+
+def _command_substitution_reads_sensitive_file(command: str) -> bool:
+    if "$(" not in command and "`" not in command:
+        return False
+    subst_reader_re = re.compile(
+        r"(?:\$\([^)]*|`[^`]*)\b(?:cat|head|tail|sed|grep|rg|cut|strings|xxd|less|more|awk|base64|od|hexdump|openssl|xargs|tar|zip|gzip|bzip2|xz|zstd|cp|install|rsync|dd)\b",
+        re.IGNORECASE | re.DOTALL,
+    )
+    return bool(subst_reader_re.search(command) and _SENSITIVE_FILE_RE.search(command))
+
+
 def _extract_grep_pattern(command: str) -> str | None:
     """Extract the PATTERN argument from a grep command."""
     tokens = _normalized_command_tokens(command)
@@ -503,30 +785,45 @@ def _structural_risky_match(command: str) -> bool:
     """Pattern-match only, no scan_text needed.
 
     For compound commands, checks each sub-command independently.
-    For rg/grep, only matches if the secret keyword appears in the
-    search *pattern* argument, not in path arguments.
+    For rg/grep, secret keywords are matched only in the search pattern,
+    while sensitive file names are matched in path operands.
     """
     # Full-command patterns must run BEFORE splitting — they span pipe boundaries
     # (e.g., find ... | xargs cat).
     if any(p.search(command) for p in _RISKY_FULL_COMMAND_PATTERNS):
         return True
 
-    from privacy_router.hook_policy import (
-        _split_compound_command,
-        _extract_rg_pattern,
-        _extract_rg_e_patterns,
-    )
+    from privacy_router.hook_policy import _split_compound_command, _extract_rg_pattern, _extract_rg_e_patterns
 
     # Commands that produce text output — their arguments are not executed
     # UNLESS they contain command substitution $(...) or backticks.
     _TEXT_OUTPUT_CMDS = {"echo", "printf", "print", "log"}
     _CMD_SUBST_RE = re.compile(r"\$\(|`")
 
-    for sub_cmd in _split_compound_command(command):
+    for raw_sub_cmd in _split_compound_command(command):
+        tokens = _normalized_command_tokens(raw_sub_cmd)
+        if not tokens:
+            continue
+        cmd_name = _command_basename(tokens[0])
+
+        if cmd_name in _TEXT_OUTPUT_CMDS:
+            if _CMD_SUBST_RE.search(raw_sub_cmd):
+                if any(p.search(raw_sub_cmd) for p in _RISKY_COMMAND_PATTERNS_SIMPLE):
+                    return True
+                if _command_substitution_reads_sensitive_file(raw_sub_cmd):
+                    return True
+            continue
+
+        if any(p.search(raw_sub_cmd) for p in _RISKY_COMMAND_PATTERNS_SIMPLE):
+            return True
+        if _INLINE_SECRET_RE.search(raw_sub_cmd) or _EXPORT_SECRET_RE.search(raw_sub_cmd):
+            return True
+
+    for sub_cmd in expand_execution_surfaces(command):
         tokens = _normalized_command_tokens(sub_cmd)
         if not tokens:
             continue
-        cmd_name = tokens[0]
+        cmd_name = _command_basename(tokens[0])
 
         # Skip text-output commands unless they contain command substitution.
         if cmd_name in _TEXT_OUTPUT_CMDS:
@@ -534,10 +831,16 @@ def _structural_risky_match(command: str) -> bool:
                 # Command substitution executes — check the embedded command.
                 if any(p.search(sub_cmd) for p in _RISKY_COMMAND_PATTERNS_SIMPLE):
                     return True
+                if _command_substitution_reads_sensitive_file(sub_cmd):
+                    return True
             continue
 
         # Check simple patterns (cat .env, curl auth, interpreter reads, etc.)
         if any(p.search(sub_cmd) for p in _RISKY_COMMAND_PATTERNS_SIMPLE):
+            return True
+        if _command_reads_sensitive_file(sub_cmd):
+            return True
+        if _interpreter_inline_reads_sensitive_file(sub_cmd):
             return True
 
         if cmd_name == "rg":
@@ -596,6 +899,56 @@ def _tokenize_command(command: str) -> list[str]:
         return command.strip().split()
 
 
+def _token_basename(token: str) -> str:
+    return Path(token).name
+
+
+def _strip_leading_assignments(tokens: list[str]) -> list[str]:
+    i = 0
+    while i < len(tokens) and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tokens[i]):
+        i += 1
+    return tokens[i:]
+
+
+def _unwrap_env_tokens(tokens: list[str]) -> list[str]:
+    if not tokens or _token_basename(tokens[0]) != "env":
+        return _strip_leading_assignments(tokens)
+
+    i = 1
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok == "--":
+            i += 1
+            break
+        if tok in {"-i", "-", "--ignore-environment", "-0", "--null"}:
+            i += 1
+            continue
+        if tok in {"-S", "--split-string"} and i + 1 < len(tokens):
+            suffix = f" {shlex.join(tokens[i + 2:])}" if i + 2 < len(tokens) else ""
+            return _normalized_command_tokens(f"{tokens[i + 1]}{suffix}")
+        if tok.startswith("--split-string="):
+            suffix = f" {shlex.join(tokens[i + 1:])}" if i + 1 < len(tokens) else ""
+            return _normalized_command_tokens(f"{tok.split('=', 1)[1]}{suffix}")
+        if tok.startswith("-S") and len(tok) > 2:
+            suffix = f" {shlex.join(tokens[i + 1:])}" if i + 1 < len(tokens) else ""
+            return _normalized_command_tokens(f"{tok[2:]}{suffix}")
+        if tok in {"-u", "--unset", "-C", "--chdir"}:
+            i += 2
+            continue
+        if tok.startswith("--unset=") or tok.startswith("--chdir="):
+            i += 1
+            continue
+        if tok.startswith("-u") and len(tok) > 2:
+            i += 1
+            continue
+        if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tok):
+            i += 1
+            continue
+        break
+
+    return tokens[i:] if i < len(tokens) else tokens
+
+
 def _normalized_command_tokens(command: str) -> list[str]:
     tokens = _tokenize_command(command.strip())
     wrappers = {
@@ -603,9 +956,10 @@ def _normalized_command_tokens(command: str) -> list[str]:
         for item in os.environ.get("PRIVACY_COMMAND_WRAPPERS", "").split(",")
         if item.strip()
     }
-    while tokens and tokens[0] in wrappers:
+    while tokens and _token_basename(tokens[0]) in wrappers:
         tokens = tokens[1:]
-    if len(tokens) >= 3 and tokens[0] in {"bash", "sh"} and tokens[1] in {"-c", "-lc"}:
+    tokens = _unwrap_env_tokens(tokens)
+    if len(tokens) >= 3 and _token_basename(tokens[0]) in {"bash", "sh"} and tokens[1] in {"-c", "-lc"}:
         return _normalized_command_tokens(tokens[2])
     return tokens
 
@@ -630,12 +984,13 @@ def _is_single_metadata_command(command: str) -> bool:
     tokens = _normalized_command_tokens(command)
     if not tokens:
         return False
-    if tokens[0] in _METADATA_SINGLE_CMDS:
+    cmd_name = _command_basename(tokens[0])
+    if cmd_name in _METADATA_SINGLE_CMDS:
         # find with -exec or -ok runs subcommands — output is NOT just metadata
-        if tokens[0] == "find" and any(t in ("-exec", "-execdir", "-ok") for t in tokens):
+        if cmd_name == "find" and any(t in ("-exec", "-execdir", "-ok") for t in tokens):
             return False
         return True
-    return len(tokens) >= 2 and (tokens[0], tokens[1]) in _METADATA_TWO_WORD_CMDS
+    return len(tokens) >= 2 and (cmd_name, tokens[1]) in _METADATA_TWO_WORD_CMDS
 
 
 def _intercept_via_handoff(command: str) -> dict:
