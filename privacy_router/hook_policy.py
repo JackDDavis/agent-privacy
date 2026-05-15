@@ -8,6 +8,7 @@ import shlex
 import shutil
 import subprocess
 import time
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -233,7 +234,6 @@ def _token_basename(token: str) -> str:
 _LEADING_ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _SHELL_WRAPPERS = frozenset({"sh", "bash", "zsh", "dash", "ash", "ksh"})
 _PRIVILEGE_WRAPPERS = frozenset({"sudo", "doas", "runuser", "su", "chroot", "setpriv"})
-_EXECUTION_MODIFIERS = frozenset({"timeout", "nice", "stdbuf", "nohup", "command", "exec", "time"})
 _SUDO_VALUE_OPTIONS = frozenset({
     "-u", "--user",
     "-g", "--group",
@@ -253,9 +253,82 @@ _SETPRIV_VALUE_OPTIONS = frozenset({
     "--bounding-set", "--securebits", "--selinux-label", "--apparmor-profile",
 })
 _SETPRIV_BOOLEAN_OPTIONS = frozenset({"--clear-groups", "--keep-groups", "--init-groups", "--no-new-privs"})
-_TIMEOUT_VALUE_OPTIONS = frozenset({"-k", "--kill-after", "-s", "--signal"})
-_TIME_VALUE_OPTIONS = frozenset({"-f", "--format", "-o", "--output"})
 _MAX_SURFACE_DEPTH = 6
+
+
+@dataclass(frozen=True)
+class _ExecutionModifierSpec:
+    value_options: frozenset[str] = field(default_factory=frozenset)
+    boolean_options: frozenset[str] = field(default_factory=frozenset)
+    value_prefixes: tuple[str, ...] = ()
+    boolean_prefixes: tuple[str, ...] = ()
+    shell_command_options: frozenset[str] = field(default_factory=frozenset)
+    no_command_options: frozenset[str] = field(default_factory=frozenset)
+    positional_before_command: int = 0
+
+
+_EXECUTION_MODIFIER_SPECS: dict[str, _ExecutionModifierSpec] = {
+    "timeout": _ExecutionModifierSpec(
+        value_options=frozenset({"-k", "--kill-after", "-s", "--signal"}),
+        value_prefixes=("-k", "-s", "--kill-after=", "--signal="),
+        boolean_options=frozenset({"-f", "--foreground", "-p", "--preserve-status", "-v", "--verbose"}),
+        positional_before_command=1,
+    ),
+    "nice": _ExecutionModifierSpec(
+        value_options=frozenset({"-n", "--adjustment"}),
+        value_prefixes=("-n", "--adjustment="),
+    ),
+    "stdbuf": _ExecutionModifierSpec(
+        value_prefixes=("-i", "-o", "-e", "--input=", "--output=", "--error="),
+    ),
+    "nohup": _ExecutionModifierSpec(),
+    "command": _ExecutionModifierSpec(
+        boolean_options=frozenset({"-p"}),
+        no_command_options=frozenset({"-v", "-V"}),
+    ),
+    "exec": _ExecutionModifierSpec(
+        value_options=frozenset({"-a"}),
+        boolean_options=frozenset({"-c", "-l"}),
+    ),
+    "time": _ExecutionModifierSpec(
+        value_options=frozenset({"-f", "--format", "-o", "--output"}),
+        value_prefixes=("--format=", "--output="),
+        boolean_options=frozenset({"-p", "-v"}),
+    ),
+    "setsid": _ExecutionModifierSpec(
+        boolean_options=frozenset({"-c", "--ctty", "-f", "--fork", "-w", "--wait"}),
+    ),
+    "flock": _ExecutionModifierSpec(
+        value_options=frozenset({"-E", "--conflict-exit-code", "-w", "--wait", "--timeout"}),
+        value_prefixes=("-E", "-w", "--conflict-exit-code=", "--wait=", "--timeout="),
+        boolean_options=frozenset({
+            "-e", "-x", "--exclusive", "-s", "--shared", "-n", "--nonblock",
+            "-u", "--unlock", "-o", "--close", "-F", "--no-fork", "--verbose",
+        }),
+        shell_command_options=frozenset({"-c", "--command"}),
+        positional_before_command=1,
+    ),
+    "taskset": _ExecutionModifierSpec(
+        boolean_options=frozenset({"-a", "--all-tasks", "-c", "--cpu-list"}),
+        no_command_options=frozenset({"-p", "--pid"}),
+        positional_before_command=1,
+    ),
+    "numactl": _ExecutionModifierSpec(
+        value_options=frozenset({
+            "-C", "--physcpubind", "-N", "--cpunodebind", "-m", "--membind",
+            "-i", "--interleave", "-p", "--preferred", "-P", "--preferred-many",
+            "--weighted-interleave", "--preferred-many",
+        }),
+        value_prefixes=(
+            "-C", "-N", "-m", "-i", "-p", "-P",
+            "--physcpubind=", "--cpunodebind=", "--membind=", "--interleave=",
+            "--preferred=", "--preferred-many=", "--weighted-interleave=",
+        ),
+        boolean_options=frozenset({"-l", "--localalloc", "-b", "--balancing", "--all", "--strict"}),
+        no_command_options=frozenset({"-s", "--show", "-H", "--hardware"}),
+    ),
+}
+_EXECUTION_MODIFIERS = frozenset(_EXECUTION_MODIFIER_SPECS)
 
 
 def _command_from_tokens(tokens: list[str]) -> str:
@@ -394,80 +467,55 @@ def _execution_modifier_command(tokens: list[str]) -> str | None:
         return None
 
     wrapper = _token_basename(tokens[0])
+    spec = _EXECUTION_MODIFIER_SPECS[wrapper]
     i = 1
 
-    if wrapper == "timeout":
-        while i < len(tokens):
-            tok = tokens[i]
-            if tok == "--":
-                i += 1
-                break
-            if tok in _TIMEOUT_VALUE_OPTIONS:
-                i += 2
-                continue
-            if any(tok.startswith(f"{opt}=") for opt in _TIMEOUT_VALUE_OPTIONS if opt.startswith("--")):
-                i += 1
-                continue
-            if tok.startswith("-") and tok != "-":
-                i += 1
-                continue
-            i += 1  # DURATION
-            break
-
-    elif wrapper == "nice":
-        while i < len(tokens):
-            tok = tokens[i]
-            if tok == "--":
-                i += 1
-                break
-            if tok in {"-n", "--adjustment"}:
-                i += 2
-                continue
-            if tok.startswith("--adjustment=") or (tok.startswith("-n") and len(tok) > 2):
-                i += 1
-                continue
-            if tok.startswith("-") and tok != "-":
-                i += 1
-                continue
-            break
-
-    elif wrapper == "stdbuf":
-        while i < len(tokens):
-            tok = tokens[i]
-            if tok == "--":
-                i += 1
-                break
-            if tok.startswith(("-i", "-o", "-e", "--input=", "--output=", "--error=")):
-                i += 1
-                continue
-            if tok.startswith("-") and tok != "-":
-                i += 1
-                continue
-            break
-
-    elif wrapper == "time":
-        while i < len(tokens):
-            tok = tokens[i]
-            if tok == "--":
-                i += 1
-                break
-            if tok in _TIME_VALUE_OPTIONS:
-                i += 2
-                continue
-            if any(tok.startswith(f"{opt}=") for opt in _TIME_VALUE_OPTIONS if opt.startswith("--")):
-                i += 1
-                continue
-            if tok.startswith("-") and tok != "-":
-                i += 1
-                continue
-            break
-
-    else:
-        while i < len(tokens) and tokens[i].startswith("-") and tokens[i] != "-":
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok == "--":
             i += 1
+            break
+        if tok in spec.no_command_options:
+            return None
+        if tok in spec.shell_command_options and i + 1 < len(tokens):
+            return tokens[i + 1]
+        if any(tok.startswith(f"{opt}=") for opt in spec.shell_command_options if opt.startswith("--")):
+            return tok.split("=", 1)[1]
+        if tok in spec.value_options:
+            i += 2
+            continue
+        if any(tok.startswith(f"{opt}=") for opt in spec.value_options if opt.startswith("--")):
+            i += 1
+            continue
+        if any(tok.startswith(prefix) and tok != prefix for prefix in spec.value_prefixes):
+            i += 1
+            continue
+        if tok in spec.boolean_options:
+            i += 1
+            continue
+        if any(tok.startswith(prefix) and tok != prefix for prefix in spec.boolean_prefixes):
+            i += 1
+            continue
+        if tok.startswith("-") and tok != "-":
+            i += 1
+            continue
+        break
+
+    i += spec.positional_before_command
 
     command_tokens = _strip_leading_assignments(tokens[i:])
     return _command_from_tokens(command_tokens) if command_tokens else None
+
+
+def _fallback_surfaces_at_depth_limit(command: str) -> list[str]:
+    surfaces = [command]
+    for part in _split_compound_command(command):
+        tokens = _tokenize_command(part)
+        for i, tok in enumerate(tokens):
+            if _token_basename(tok) in _CRUD_READ_COMMANDS:
+                surfaces.append(_command_from_tokens(tokens[i:]))
+                break
+    return surfaces
 
 
 def expand_execution_surfaces(command: str, *, _depth: int = 0) -> list[str]:
@@ -478,7 +526,7 @@ def expand_execution_surfaces(command: str, *, _depth: int = 0) -> list[str]:
     surfaces before command-specific policy checks.
     """
     if _depth >= _MAX_SURFACE_DEPTH:
-        return [command]
+        return _fallback_surfaces_at_depth_limit(command)
 
     surfaces: list[str] = []
     wrappers = {

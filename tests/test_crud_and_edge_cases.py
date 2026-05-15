@@ -61,7 +61,14 @@ class CrudClassificationEdgeCases(unittest.TestCase):
             "nohup /usr/bin/head file.txt",
             "command /usr/bin/head file.txt",
             "exec /usr/bin/head file.txt",
+            "exec -a name /usr/bin/head file.txt",
             "time /usr/bin/head file.txt",
+            "setsid /usr/bin/head file.txt",
+            "flock /tmp/lock /usr/bin/head file.txt",
+            "flock -c \"head file.txt\" /tmp/lock",
+            "taskset -c 0 /usr/bin/head file.txt",
+            "numactl --cpunodebind=0 /usr/bin/head file.txt",
+            "timeout 5 nice -n 10 stdbuf -o0 setsid flock /tmp/lock taskset -c 0 numactl --cpunodebind=0 /usr/bin/head file.txt",
         ]
         for command in commands:
             with self.subTest(command=command):

@@ -91,7 +91,14 @@ class SensitiveReadCommandSetTests(unittest.TestCase):
             "nohup /usr/bin/head .env",
             "command /usr/bin/head .env",
             "exec /usr/bin/head .env",
+            "exec -a name /usr/bin/head .env",
             "time /usr/bin/head .env",
+            "setsid /usr/bin/head .env",
+            "flock /tmp/lock /usr/bin/head .env",
+            "flock -c \"head .env\" /tmp/lock",
+            "taskset -c 0 /usr/bin/head .env",
+            "numactl --cpunodebind=0 /usr/bin/head .env",
+            "timeout 5 nice -n 10 stdbuf -o0 setsid flock /tmp/lock taskset -c 0 numactl --cpunodebind=0 /usr/bin/head .env",
             "env FOO=bar /usr/bin/head .env",
             "env -S \"/usr/bin/head .env\"",
             "env -S/usr/bin/head .env",
@@ -164,6 +171,9 @@ class SensitiveReadCommandSetTests(unittest.TestCase):
             "install -m 600 .env backup.env",
             "rsync .env backup.env",
             "dd if=.env of=backup.env bs=1 count=20",
+            "command -v head",
+            "taskset -p 0 1234",
+            "numactl --show",
         ]
         for command in commands:
             with self.subTest(command=command):
