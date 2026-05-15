@@ -313,7 +313,12 @@ def build_warn_response(agent: str, *, hook_type: str = "tool") -> dict:
         return {"decision": "block", "reason": reason}
 
     if agent == "codex":
-        return {"decision": "block", "reason": reason}
+        return {
+            "hookSpecificOutput": {
+                "hookEventName": "PostToolUse",
+                "additionalContext": reason,
+            }
+        }
 
     return {"continue": False, "stopReason": reason}
 

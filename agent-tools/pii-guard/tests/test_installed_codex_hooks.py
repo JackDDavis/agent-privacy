@@ -22,7 +22,7 @@ def _load_hook(path: str, name: str):
     spec.loader.exec_module(mod)
     return mod
 
-_HOOKS_DIR = "_HOME/.codex/hooks"
+_HOOKS_DIR = f"{_HOME}/.codex/hooks"
 prompt_hook = _load_hook(f"{_HOOKS_DIR}/pii_prompt_hook.py", "codex_prompt_hook")
 pre_bash_hook = _load_hook(f"{_HOOKS_DIR}/pii_pre_bash_hook.py", "codex_pre_bash_hook")
 post_bash_hook = _load_hook(f"{_HOOKS_DIR}/pii_post_bash_hook.py", "codex_post_bash_hook")
@@ -180,7 +180,7 @@ class TestCodexPreBashHook:
             "tool_input": {"command": "curl 'https://example.com/path?token=abc123'"}
         }, capsys)
         assert resp is not None
-        assert resp["decision"] == "block"
+        assert resp["continue"] is False
 
     @pytest.mark.unit
     def test_trusted_operational_read_passes(self, capsys):
@@ -209,12 +209,14 @@ class TestCodexPostBashHook:
         assert "[PRIVATE_EMAIL]" in resp["reason"]
 
     @pytest.mark.unit
-    def test_filter_unavailable_fail_closed_no_content(self, capsys):
+    def test_filter_unavailable_warns_without_blocking_no_content(self, capsys):
         mock_ft = MagicMock(return_value=None)
         resp, code = _run_hook(post_bash_hook, {"tool_response": {"output": "some output"}}, capsys, filter_mock=mock_ft)
         assert resp is not None
-        assert resp["decision"] == "block"
-        assert "some output" not in resp.get("reason", "")
+        assert "decision" not in resp
+        assert resp["hookSpecificOutput"]["hookEventName"] == "PostToolUse"
+        assert "filter unavailable" in resp["hookSpecificOutput"]["additionalContext"]
+        assert "some output" not in resp["hookSpecificOutput"]["additionalContext"]
 
     @pytest.mark.unit
     def test_filter_unavailable_high_risk_blocks(self, capsys):
@@ -227,7 +229,7 @@ class TestCodexPostBashHook:
     def test_trusted_config_read_passes(self, capsys):
         mock_ft = MagicMock()
         resp, code = _run_hook(post_bash_hook, {
-            "tool_input": {"path": "_HOME/.codex/config.toml"},
+            "tool_input": {"path": f"{_HOME}/.codex/config.toml"},
             "tool_response": {"output": "some config content"},
             "toolName": "Read",
         }, capsys, filter_mock=mock_ft)

@@ -143,7 +143,9 @@ class TestFailClosedResponses:
     def test_warn_response_no_content(self):
         """Filter unavailable + no high patterns → warn with no content."""
         resp = build_warn_response("codex")
-        assert resp["decision"] == "block"
+        assert resp["hookSpecificOutput"]["hookEventName"] == "PostToolUse"
+        assert "additionalContext" in resp["hookSpecificOutput"]
+        assert "decision" not in resp
         # No raw content fields
         assert "output" not in resp
         assert "redacted" not in resp

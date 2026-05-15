@@ -22,7 +22,7 @@ def _load_hook(path: str, name: str):
     spec.loader.exec_module(mod)
     return mod
 
-_HOOKS_DIR = "_HOME/.copilot/hooks"
+_HOOKS_DIR = f"{_HOME}/.copilot/hooks"
 prompt_hook = _load_hook(f"{_HOOKS_DIR}/pii_prompt_hook.py", "copilot_prompt_hook")
 pre_bash_hook = _load_hook(f"{_HOOKS_DIR}/pii_pre_bash_hook.py", "copilot_pre_bash_hook")
 post_bash_hook = _load_hook(f"{_HOOKS_DIR}/pii_post_bash_hook.py", "copilot_post_bash_hook")
