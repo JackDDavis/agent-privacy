@@ -5,6 +5,7 @@ These extend the structural risky match to cover commands beyond cat that
 can read sensitive files.
 """
 import json
+import os
 import subprocess
 import sys
 import unittest
@@ -298,13 +299,13 @@ class PreBashExtendedIntegration(unittest.TestCase):
     @patch("privacy_router.hook_runner.load_local_agent_config")
     def test_diff_env_intercepted(self, _cfg, _audit):
         result = handle_pre_bash({"tool_input": {"command": "diff .env .env.backup"}})
-        self.assertIn("stopReason", result)
+        self.assertEqual(result["decision"], "block")
 
     @patch("privacy_router.hook_runner.audit_decision")
     @patch("privacy_router.hook_runner.load_local_agent_config")
     def test_awk_etc_shadow_intercepted(self, _cfg, _audit):
         result = handle_pre_bash({"tool_input": {"command": "awk -F: '{print}' /etc/shadow"}})
-        self.assertIn("stopReason", result)
+        self.assertEqual(result["decision"], "block")
 
     @patch("privacy_router.hook_runner.audit_decision")
     @patch("privacy_router.hook_runner.load_local_agent_config")
@@ -318,26 +319,33 @@ class PreBashExtendedIntegration(unittest.TestCase):
 class InstalledAgentPreBashHookTests(unittest.TestCase):
     """Smoke-test installed agent adapter paths, not just internals."""
 
-    def test_installed_hooks_block_sensitive_reader(self):
+    def test_installed_pre_bash_hooks_block_sensitive_reader_with_host_contracts(self):
         hook_root = Path(__file__).resolve().parents[1]
-        hooks = [
-            hook_root / ".codex" / "hooks" / "pii_pre_bash_hook.py",
-            hook_root / ".copilot" / "hooks" / "pii_pre_bash_hook.py",
-            hook_root / ".claude" / "hooks" / "pii_pre_bash_hook.py",
-        ]
-        for hook in hooks:
-            with self.subTest(hook=hook):
+        hooks = {
+            "codex": Path.home() / ".codex" / "hooks" / "pii_pre_bash_hook.py",
+            "claude": Path.home() / ".claude" / "hooks" / "pii_pre_bash_hook.py",
+            "copilot": Path.home() / ".copilot" / "hooks" / "pii_pre_bash_hook.py",
+        }
+        env = os.environ.copy()
+        env["PRIVACY_FILTER_REPO"] = str(hook_root)
+        for agent, hook in hooks.items():
+            with self.subTest(agent=agent, hook=hook):
                 proc = subprocess.run(
                     [str(hook)],
                     input=json.dumps({"tool_input": {"command": "head .env"}, "toolName": "Bash", "tool_name": "Bash"}),
                     text=True,
                     capture_output=True,
                     check=False,
+                    env=env,
                 )
                 self.assertEqual(proc.returncode, 0, proc.stderr)
                 result = json.loads(proc.stdout)
-                self.assertFalse(result.get("continue", True))
-                self.assertIn("PII GUARD", result["stopReason"])
+                if agent == "copilot":
+                    self.assertEqual(result["permissionDecision"], "deny")
+                    self.assertIn("PII GUARD", result["permissionDecisionReason"])
+                else:
+                    self.assertEqual(result["decision"], "block")
+                    self.assertIn("PII GUARD", result["reason"])
 
     def test_installed_post_bash_hooks_run_directly(self):
         hook_root = Path(__file__).resolve().parents[1]

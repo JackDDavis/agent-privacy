@@ -195,7 +195,7 @@ class IntegrationTests(unittest.TestCase):
         result = handle_pre_bash({
             "tool_input": {"command": "API_KEY=sk-abc123 python app.py"}
         })
-        self.assertIn("stopReason", result)
+        self.assertEqual(result["decision"], "block")
 
     @patch("privacy_router.hook_runner.audit_decision")
     @patch("privacy_router.hook_runner.load_local_agent_config")
@@ -203,7 +203,7 @@ class IntegrationTests(unittest.TestCase):
         result = handle_pre_bash({
             "tool_input": {"command": 'find . -name "*.env" -exec cat {} +'}
         })
-        self.assertIn("stopReason", result)
+        self.assertEqual(result["decision"], "block")
 
     @patch("privacy_router.hook_runner.audit_decision")
     @patch("privacy_router.hook_runner.load_local_agent_config")

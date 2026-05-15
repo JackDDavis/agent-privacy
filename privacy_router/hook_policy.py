@@ -26,6 +26,7 @@ from .hook_models import (
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 FILTER_CONFIG_PATH = Path.home() / ".config" / "privacy-filter" / "config.json"
+DEFAULT_FILTER_HOST = "http://localhost:8005"
 
 
 def _load_filter_host() -> str:
@@ -37,14 +38,14 @@ def _load_filter_host() -> str:
         raw_config = FILTER_CONFIG_PATH.read_text(encoding="utf-8")
         config = json.loads(raw_config)
     except FileNotFoundError:
-        return "http://localhost:8005"
+        return DEFAULT_FILTER_HOST
     except (OSError, json.JSONDecodeError, TypeError):
-        return "http://localhost:8005"
+        return DEFAULT_FILTER_HOST
 
     configured_host = config.get("filter_host") if isinstance(config, dict) else None
     if isinstance(configured_host, str) and configured_host.strip():
         return configured_host.strip().rstrip("/")
-    return "http://localhost:8005"
+    return DEFAULT_FILTER_HOST
 
 
 _FILTER_HOST = _load_filter_host()

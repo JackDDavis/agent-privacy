@@ -8,6 +8,7 @@ CONFIG_DIR="$HOME/.config/privacy-filter"
 GENERATED_DIR="$CONFIG_DIR/generated"
 SYSTEMD_USER_DIR="$HOME/.config/systemd/user"
 SERVICE_FILE="$SYSTEMD_USER_DIR/privacy-filter.service"
+DEFAULT_FILTER_HOST="${PRIVACY_FILTER_HOST:-http://localhost:8005}"
 
 SERVICE=false
 FORCE_HOST_CONFIG=false
@@ -42,6 +43,20 @@ install_backend_config() {
     else
         cp "$source_file" "$target_file"
         echo "==> Installed backend config: $target_file"
+    fi
+}
+
+install_filter_config() {
+    local target_file="$CONFIG_DIR/config.json"
+    if [[ -f "$target_file" ]]; then
+        echo "==> Keeping existing filter config: $target_file"
+    else
+        cat > "$target_file" <<EOF
+{
+  "filter_host": "$DEFAULT_FILTER_HOST"
+}
+EOF
+        echo "==> Installed filter config: $target_file"
     fi
 }
 
@@ -165,6 +180,7 @@ ln -sf "$INSTALL_DIR/pf" "$BIN/pf"
 chmod +x "$INSTALL_DIR/pf"
 
 mkdir -p "$CONFIG_DIR" "$GENERATED_DIR"
+install_filter_config
 
 case "$BACKEND_MODE" in
     direct)
@@ -239,8 +255,8 @@ Done. Next steps:
   1. Review docs/installation.md for host-specific validation steps.
   2. If DIRECT is enabled, edit:
      $CONFIG_DIR/direct_inference.json
-  3. Start the server:
-     $VENV/bin/uvicorn privacy_router.main:app --host 127.0.0.1 --port 8005
+  3. Verify the configured filter service:
+     curl -sf $DEFAULT_FILTER_HOST/health
   4. pf is available at:
      $BIN/pf
 

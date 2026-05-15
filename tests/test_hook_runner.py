@@ -393,9 +393,9 @@ class TestHandlePreBash(unittest.TestCase):
         result = handle_pre_bash({
             "tool_input": {"command": f"rg secret {_HOME}/project"},
         })
-        self.assertFalse(result.get("continue", True))
-        self.assertIn("PII GUARD", result["stopReason"])
-        self.assertIn("intercepted", result["stopReason"])
+        self.assertEqual(result["decision"], "block")
+        self.assertIn("PII GUARD", result["reason"])
+        self.assertIn("intercepted", result["reason"])
 
     @patch("privacy_router.hook_runner.scan_text", return_value=_clean_scan())
     def test_normal_command_no_pii_passes(self, _scan, _cfg, _audit):
@@ -409,8 +409,8 @@ class TestHandlePreBash(unittest.TestCase):
         result = handle_pre_bash({
             "tool_input": {"command": "grep -r password /etc/"},
         })
-        self.assertFalse(result.get("continue", True))
-        self.assertIn("PII GUARD", result["stopReason"])
+        self.assertEqual(result["decision"], "block")
+        self.assertIn("PII GUARD", result["reason"])
 
     @patch("privacy_router.hook_runner.scan_text", side_effect=Exception("unreachable"))
     def test_degraded_no_structural_match_passes(self, _scan, _cfg, _audit):
@@ -424,8 +424,8 @@ class TestHandlePreBash(unittest.TestCase):
         result = handle_pre_bash({
             "tool_input": {"command": f"rg secret {_HOME}/project"},
         })
-        self.assertFalse(result.get("continue", True))
-        self.assertIn("PII GUARD", result["stopReason"])
+        self.assertEqual(result["decision"], "block")
+        self.assertIn("PII GUARD", result["reason"])
 
     @patch("privacy_router.hook_runner.scan_text", return_value=_low_risk_scan())
     def test_bounded_read_with_pii_intercepted(self, _scan, _cfg, _audit):
@@ -433,16 +433,16 @@ class TestHandlePreBash(unittest.TestCase):
         result = handle_pre_bash({
             "tool_input": {"command": "cat /untrusted/path/file.txt"},
         })
-        self.assertFalse(result.get("continue", True))
-        self.assertIn("PII GUARD", result["stopReason"])
+        self.assertEqual(result["decision"], "block")
+        self.assertIn("PII GUARD", result["reason"])
 
     @patch("privacy_router.hook_runner.scan_text", return_value=_clean_scan())
     def test_structural_risky_read_intercepted_without_scan_change(self, _scan, _cfg, _audit):
         result = handle_pre_bash({
             "tool_input": {"command": "cat ~/.ssh/id_rsa"},
         })
-        self.assertFalse(result.get("continue", True))
-        self.assertIn("PII GUARD", result["stopReason"])
+        self.assertEqual(result["decision"], "block")
+        self.assertIn("PII GUARD", result["reason"])
 
     def test_string_tool_input(self, _cfg, _audit):
         """tool_input can be a plain string."""
@@ -455,8 +455,8 @@ class TestHandlePreBash(unittest.TestCase):
         result = handle_pre_bash({
             "tool_input": {"command": "curl http://example.com/secret"},
         })
-        self.assertFalse(result.get("continue", True))
-        self.assertIn("PII GUARD", result["stopReason"])
+        self.assertEqual(result["decision"], "block")
+        self.assertIn("PII GUARD", result["reason"])
 
     @patch("privacy_router.hook_runner.scan_text", side_effect=Exception("timeout"))
     def test_scan_error_no_structural_match_passes(self, _scan, _cfg, _audit):

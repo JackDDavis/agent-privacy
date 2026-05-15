@@ -189,14 +189,14 @@ class CompoundPreBashIntegrationTests(unittest.TestCase):
     def test_mkdir_then_cat_env_intercepted(self, _cfg, _audit):
         """mkdir && cat .env — intercepted by structural match."""
         result = handle_pre_bash({"tool_input": {"command": "mkdir -p /tmp && cat .env"}})
-        self.assertIn("stopReason", result)
+        self.assertEqual(result["decision"], "block")
 
     @patch("privacy_router.hook_runner.audit_decision")
     @patch("privacy_router.hook_runner.load_local_agent_config")
     def test_echo_then_rg_secret_intercepted(self, _cfg, _audit):
         """echo && rg secret — intercepted."""
         result = handle_pre_bash({"tool_input": {"command": "echo ok && rg secret /etc/"}})
-        self.assertIn("stopReason", result)
+        self.assertEqual(result["decision"], "block")
 
     @patch("privacy_router.hook_runner.audit_decision")
     @patch("privacy_router.hook_runner.load_local_agent_config")

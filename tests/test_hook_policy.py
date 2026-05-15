@@ -60,11 +60,11 @@ class HookPolicyTests(unittest.TestCase):
             with patch.dict("os.environ", {}, clear=True), patch.object(hook_policy, "FILTER_CONFIG_PATH", config_path):
                 self.assertEqual(hook_policy._load_filter_host(), "http://filter.example:8005")
 
-    def test_load_filter_host_defaults_to_local_service(self):
+    def test_load_filter_host_defaults_to_remote_service(self):
         with tempfile.TemporaryDirectory() as tmp:
             missing_path = Path(tmp) / "missing.json"
             with patch.dict("os.environ", {}, clear=True), patch.object(hook_policy, "FILTER_CONFIG_PATH", missing_path):
-                self.assertEqual(hook_policy._load_filter_host(), "http://localhost:8005")
+                self.assertEqual(hook_policy._load_filter_host(), hook_policy.DEFAULT_FILTER_HOST)
 
     # ------------------------------------------------------------------
     # classify_prompt_policy

@@ -178,6 +178,19 @@ class MainEntryPointTests(unittest.TestCase):
         self.assertFalse(result.get("continue", True))
         self.assertIn("Internal error", result["stopReason"])
 
+    @patch("privacy_router.hook_runner.handle_pre_bash", side_effect=Exception("crash"))
+    @patch("sys.argv", ["hook_runner", "pre_bash", '{"tool_input": {"command": "cat .env"}}'])
+    @patch("sys.stdout", new_callable=StringIO)
+    def test_pre_bash_handler_exception_uses_codex_contract(self, mock_stdout, mock_handler):
+        """PreToolUse exceptions should use Codex's decision/reason contract."""
+        with self.assertRaises(SystemExit) as ctx:
+            main()
+        self.assertEqual(ctx.exception.code, 0)
+        output = mock_stdout.getvalue().strip()
+        result = json.loads(output)
+        self.assertEqual(result["decision"], "block")
+        self.assertIn("Internal error", result["reason"])
+
 
 if __name__ == "__main__":
     unittest.main()

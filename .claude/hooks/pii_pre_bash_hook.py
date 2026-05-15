@@ -5,9 +5,10 @@ import os
 import sys
 from pathlib import Path
 
-REPO_DIR = Path(__file__).resolve().parent.parent.parent
+HOME_DIR = Path.home()
+REPO_DIR = Path(os.environ.get("PRIVACY_FILTER_REPO", HOME_DIR / "privacy-filter")).resolve()
 VENV_PYTHON = REPO_DIR / ".venv" / "bin" / "python"
-if VENV_PYTHON.exists() and Path(sys.executable).resolve() != VENV_PYTHON.resolve():
+if VENV_PYTHON.exists() and Path(sys.executable) != VENV_PYTHON:
     os.execv(str(VENV_PYTHON), [str(VENV_PYTHON), __file__, *sys.argv[1:]])
 
 if str(REPO_DIR) not in sys.path:
@@ -31,8 +32,8 @@ def main() -> int:
         result = handle_pre_bash(payload)
     except Exception:
         result = {
-            "continue": False,
-            "stopReason": "[PII GUARD] Internal error -- blocked for safety.",
+            "decision": "block",
+            "reason": "[PII GUARD] Internal error -- blocked for safety.",
         }
 
     if result:

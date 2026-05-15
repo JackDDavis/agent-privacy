@@ -74,19 +74,19 @@ class PreBashPipelineIntegrationTests(unittest.TestCase):
     def test_rg_secret_intercepted(self, _cfg, _audit):
         """rg secret — intercepted before scan."""
         result = handle_pre_bash({"tool_input": {"command": "rg secret /path"}})
-        self.assertIn("stopReason", result)
-        self.assertIn("PII GUARD", result["stopReason"])
+        self.assertEqual(result["decision"], "block")
+        self.assertIn("PII GUARD", result["reason"])
 
     def test_cat_env_intercepted(self, _cfg, _audit):
         """cat .env — intercepted by structural match."""
         result = handle_pre_bash({"tool_input": {"command": "cat .env"}})
-        self.assertIn("stopReason", result)
-        self.assertIn("PII GUARD", result["stopReason"])
+        self.assertEqual(result["decision"], "block")
+        self.assertIn("PII GUARD", result["reason"])
 
     def test_cat_ssh_key_intercepted(self, _cfg, _audit):
         """cat ~/.ssh/id_rsa — intercepted by structural match."""
         result = handle_pre_bash({"tool_input": {"command": "cat ~/.ssh/id_rsa"}})
-        self.assertIn("stopReason", result)
+        self.assertEqual(result["decision"], "block")
 
     # ===== STEP 2: CHEAP INTERCEPTS — FALSE POSITIVES FIXED =====
 
@@ -157,7 +157,7 @@ class PreBashPipelineIntegrationTests(unittest.TestCase):
     def test_cat_pii_in_command_intercepted(self, _scan, _route, _cfg, _audit):
         """cat command with PII in the command text — intercepted."""
         result = handle_pre_bash({"tool_input": {"command": "cat user@example.com"}})
-        self.assertIn("stopReason", result)
+        self.assertEqual(result["decision"], "block")
 
     # ===== STEP 5: DEGRADED MODE =====
 

@@ -1047,8 +1047,8 @@ def _intercept_via_handoff(command: str) -> dict:
     )
     audit_decision("pre_bash", _intercept_decision, command=command)
     return {
-        "continue": False,
-        "stopReason": (
+        "decision": "block",
+        "reason": (
             "[PII GUARD] Command intercepted — may read sensitive content.\n\n"
             f"Command: {command}\n\n"
             "If this is safe, re-run with [allow] prefix or modify the command."
@@ -1140,6 +1140,12 @@ def main() -> None:
     try:
         result = handler(payload)
     except Exception:
+        if event == "pre_bash":
+            print(
+                json.dumps({"decision": "block", "reason": "[PII GUARD] Internal error -- blocked for safety."}),
+                flush=True,
+            )
+            sys.exit(0)
         print(
             json.dumps({"continue": False, "stopReason": "[PII GUARD] Internal error -- blocked for safety."}),
             flush=True,

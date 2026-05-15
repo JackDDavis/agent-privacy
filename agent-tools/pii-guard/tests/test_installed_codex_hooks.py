@@ -180,7 +180,7 @@ class TestCodexPreBashHook:
             "tool_input": {"command": "curl 'https://example.com/path?token=abc123'"}
         }, capsys)
         assert resp is not None
-        assert resp["continue"] is False
+        assert resp["decision"] == "block"
 
     @pytest.mark.unit
     def test_trusted_operational_read_passes(self, capsys):
