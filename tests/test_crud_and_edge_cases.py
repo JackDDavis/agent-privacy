@@ -75,8 +75,14 @@ class CrudClassificationEdgeCases(unittest.TestCase):
             "start-stop-daemon --start -x/usr/bin/head -- file.txt",
             "envdir /tmp/env /usr/bin/head file.txt",
             "setuidgid root /usr/bin/head file.txt",
+            "softlimit -m 1000000 /usr/bin/head file.txt",
+            "chpst -u root /usr/bin/head file.txt",
+            "s6-setuidgid root /usr/bin/head file.txt",
+            "s6-envdir /tmp/env /usr/bin/head file.txt",
             "setlock /tmp/lock /usr/bin/head file.txt",
             "timeout 5 nice -n 10 stdbuf -o0 setsid flock /tmp/lock taskset -c 0 numactl --cpunodebind=0 /usr/bin/head file.txt",
+            "systemd-run --pipe /usr/bin/head file.txt",
+            "systemd-run --unit=head-file --property=Type=exec --pipe /usr/bin/head file.txt",
         ]
         for command in commands:
             with self.subTest(command=command):

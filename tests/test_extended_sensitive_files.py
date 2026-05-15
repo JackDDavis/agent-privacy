@@ -105,8 +105,14 @@ class SensitiveReadCommandSetTests(unittest.TestCase):
             "start-stop-daemon --start -x/usr/bin/head -- .env",
             "envdir /tmp/env /usr/bin/head .env",
             "setuidgid root /usr/bin/head .env",
+            "softlimit -m 1000000 /usr/bin/head .env",
+            "chpst -u root /usr/bin/head .env",
+            "s6-setuidgid root /usr/bin/head .env",
+            "s6-envdir /tmp/env /usr/bin/head .env",
             "setlock /tmp/lock /usr/bin/head .env",
             "timeout 5 nice -n 10 stdbuf -o0 setsid flock /tmp/lock taskset -c 0 numactl --cpunodebind=0 /usr/bin/head .env",
+            "systemd-run --pipe /usr/bin/head .env",
+            "systemd-run --unit=head-env --property=Type=exec --pipe /usr/bin/head .env",
             "env FOO=bar /usr/bin/head .env",
             "env -S \"/usr/bin/head .env\"",
             "env -S/usr/bin/head .env",
@@ -182,6 +188,7 @@ class SensitiveReadCommandSetTests(unittest.TestCase):
             "command -v head",
             "taskset -p 0 1234",
             "numactl --show",
+            "systemd-run --help",
         ]
         for command in commands:
             with self.subTest(command=command):
@@ -291,22 +298,29 @@ class PreBashExtendedIntegration(unittest.TestCase):
         self.assertEqual(result, {})
 
 
-class InstalledCodexPreBashHookTests(unittest.TestCase):
-    """Smoke-test the repo-installed Codex adapter path, not just internals."""
+class InstalledAgentPreBashHookTests(unittest.TestCase):
+    """Smoke-test installed agent adapter paths, not just internals."""
 
-    def test_installed_codex_hook_blocks_sensitive_reader(self):
-        hook = Path(__file__).resolve().parents[1] / ".codex" / "hooks" / "pii_pre_bash_hook.py"
-        proc = subprocess.run(
-            [sys.executable, str(hook)],
-            input=json.dumps({"tool_input": {"command": "head .env"}}),
-            text=True,
-            capture_output=True,
-            check=False,
-        )
-        self.assertEqual(proc.returncode, 0)
-        result = json.loads(proc.stdout)
-        self.assertFalse(result.get("continue", True))
-        self.assertIn("PII GUARD", result["stopReason"])
+    def test_installed_hooks_block_sensitive_reader(self):
+        hook_root = Path(__file__).resolve().parents[1]
+        hooks = [
+            hook_root / ".codex" / "hooks" / "pii_pre_bash_hook.py",
+            hook_root / ".copilot" / "hooks" / "pii_pre_bash_hook.py",
+            hook_root / ".claude" / "hooks" / "pii_pre_bash_hook.py",
+        ]
+        for hook in hooks:
+            with self.subTest(hook=hook):
+                proc = subprocess.run(
+                    [sys.executable, str(hook)],
+                    input=json.dumps({"tool_input": {"command": "head .env"}, "toolName": "Bash", "tool_name": "Bash"}),
+                    text=True,
+                    capture_output=True,
+                    check=False,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                result = json.loads(proc.stdout)
+                self.assertFalse(result.get("continue", True))
+                self.assertIn("PII GUARD", result["stopReason"])
 
 
 def _make_clean_scan():

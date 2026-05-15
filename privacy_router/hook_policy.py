@@ -365,11 +365,54 @@ _EXECUTION_MODIFIER_SPECS: dict[str, _ExecutionModifierSpec] = {
     "envdir": _ExecutionModifierSpec(positional_before_command=1),
     "setuidgid": _ExecutionModifierSpec(positional_before_command=1),
     "envuidgid": _ExecutionModifierSpec(positional_before_command=1),
+    "softlimit": _ExecutionModifierSpec(
+        value_options=frozenset({
+            "-m", "-d", "-s", "-l", "-a", "-o", "-p", "-f", "-c", "-r", "-t",
+        }),
+        value_prefixes=("-m", "-d", "-s", "-l", "-a", "-o", "-p", "-f", "-c", "-r", "-t"),
+    ),
+    "chpst": _ExecutionModifierSpec(
+        value_options=frozenset({
+            "-u", "-U", "-e", "-/", "-n", "-l", "-L", "-m", "-d", "-o", "-p", "-f", "-c", "-r", "-t", "-b",
+        }),
+        value_prefixes=("-u", "-U", "-e", "-/", "-n", "-l", "-L", "-m", "-d", "-o", "-p", "-f", "-c", "-r", "-t", "-b"),
+        boolean_options=frozenset({"-P", "-0", "-1", "-2"}),
+    ),
+    "s6-setuidgid": _ExecutionModifierSpec(positional_before_command=1),
+    "s6-envdir": _ExecutionModifierSpec(
+        boolean_options=frozenset({"-i", "-I", "-n", "-f"}),
+        positional_before_command=1,
+    ),
     "setlock": _ExecutionModifierSpec(
         boolean_options=frozenset({"-n", "-N", "-x", "-X"}),
         positional_before_command=1,
     ),
     "pgrphack": _ExecutionModifierSpec(),
+    "systemd-run": _ExecutionModifierSpec(
+        value_options=frozenset({
+            "--unit", "--property", "-p", "--description", "--slice", "--slice-inherit",
+            "--service-type", "--uid", "--gid", "--nice", "--working-directory",
+            "--same-dir", "--machine", "--host", "--setenv", "-E", "--timer-property",
+            "--on-active", "--on-boot", "--on-startup", "--on-unit-active",
+            "--on-unit-inactive", "--on-calendar", "--path-property", "--socket-property",
+            "--pty-late", "--collect", "--expand-environment",
+        }),
+        value_prefixes=(
+            "--unit=", "--property=", "-p", "--description=", "--slice=",
+            "--slice-inherit=", "--service-type=", "--uid=", "--gid=", "--nice=",
+            "--working-directory=", "--same-dir=", "--machine=", "--host=",
+            "--setenv=", "-E", "--timer-property=", "--on-active=", "--on-boot=",
+            "--on-startup=", "--on-unit-active=", "--on-unit-inactive=",
+            "--on-calendar=", "--path-property=", "--socket-property=",
+            "--pty-late=", "--collect=", "--expand-environment=",
+        ),
+        boolean_options=frozenset({
+            "--scope", "--user", "--system", "--send-sighup", "--remain-after-exit",
+            "--no-block", "--wait", "--pipe", "--pty", "-t", "-q", "--quiet",
+            "-G", "--collect", "--shell",
+        }),
+        no_command_options=frozenset({"--help", "-h", "--version"}),
+    ),
 }
 _EXECUTION_MODIFIERS = frozenset(_EXECUTION_MODIFIER_SPECS)
 
