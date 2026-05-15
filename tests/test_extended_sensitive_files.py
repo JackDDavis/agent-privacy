@@ -339,6 +339,32 @@ class InstalledAgentPreBashHookTests(unittest.TestCase):
                 self.assertFalse(result.get("continue", True))
                 self.assertIn("PII GUARD", result["stopReason"])
 
+    def test_installed_post_bash_hooks_run_directly(self):
+        hook_root = Path(__file__).resolve().parents[1]
+        hooks = [
+            hook_root / ".codex" / "hooks" / "pii_post_bash_hook.py",
+            hook_root / ".copilot" / "hooks" / "pii_post_bash_hook.py",
+            hook_root / ".claude" / "hooks" / "pii_post_bash_hook.py",
+        ]
+        payload = {
+            "tool_name": "Bash",
+            "toolName": "Bash",
+            "tool_input": {"command": "echo ok"},
+            "tool_response": {"stdout": "ok\n", "stderr": ""},
+            "toolResult": {"textResultForLlm": "ok\n"},
+        }
+        for hook in hooks:
+            with self.subTest(hook=hook):
+                proc = subprocess.run(
+                    [str(hook)],
+                    input=json.dumps(payload),
+                    text=True,
+                    capture_output=True,
+                    check=False,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertEqual(proc.stderr, "")
+
 
 def _make_clean_scan():
     from privacy_router.hook_policy import FilterScanResult

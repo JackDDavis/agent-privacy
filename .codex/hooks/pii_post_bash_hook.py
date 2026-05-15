@@ -10,6 +10,11 @@ import sys
 import time
 from pathlib import Path
 
+REPO_DIR = Path(__file__).resolve().parent.parent.parent
+VENV_PYTHON = REPO_DIR / ".venv" / "bin" / "python"
+if VENV_PYTHON.exists() and Path(sys.executable).resolve() != VENV_PYTHON.resolve():
+    os.execv(str(VENV_PYTHON), [str(VENV_PYTHON), __file__, *sys.argv[1:]])
+
 PII_GUARD_ROOT = Path(__file__).resolve().parent.parent.parent / "agent-tools" / "pii-guard"
 if str(PII_GUARD_ROOT) not in sys.path:
     sys.path.insert(0, str(PII_GUARD_ROOT))

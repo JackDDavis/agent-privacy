@@ -8,20 +8,33 @@ import json
 import os
 import sys
 import time
+from pathlib import Path
 
-from pii_guard.classifier import (
-    classify_crud, CRUDClass,
-    has_ssn, has_private_key, has_credential_url,
-)
-from pii_guard.client import filter_text, TIMEOUT_OUTPUT, MAX_SCAN_BYTES
-from pii_guard.locations import safe_location_result, extract_path_from_command
-from pii_guard.contracts import build_warn_response, build_block_response
-from pii_guard.hook_runtime import (
-    emit_audit,
-    maybe_inject_banner,
-    redact_secrets_in_output,
-    resolve_decision_id,
-)
+REPO_DIR = Path(__file__).resolve().parent.parent.parent
+VENV_PYTHON = REPO_DIR / ".venv" / "bin" / "python"
+if VENV_PYTHON.exists() and Path(sys.executable).resolve() != VENV_PYTHON.resolve():
+    os.execv(str(VENV_PYTHON), [str(VENV_PYTHON), __file__, *sys.argv[1:]])
+
+PII_GUARD_ROOT = REPO_DIR / "agent-tools" / "pii-guard"
+if str(PII_GUARD_ROOT) not in sys.path:
+    sys.path.insert(0, str(PII_GUARD_ROOT))
+
+try:
+    from pii_guard.classifier import (
+        classify_crud, CRUDClass,
+        has_ssn, has_private_key, has_credential_url,
+    )
+    from pii_guard.client import filter_text, TIMEOUT_OUTPUT, MAX_SCAN_BYTES
+    from pii_guard.locations import safe_location_result, extract_path_from_command
+    from pii_guard.contracts import build_warn_response, build_block_response
+    from pii_guard.hook_runtime import (
+        emit_audit,
+        maybe_inject_banner,
+        redact_secrets_in_output,
+        resolve_decision_id,
+    )
+except Exception:
+    filter_text = None
 
 AGENT = "copilot"
 
@@ -49,8 +62,14 @@ def _extract_command(payload: dict) -> str:
 
 
 def main() -> int:
+    if filter_text is None:
+        return 0
+
     t0 = time.perf_counter()
-    payload = json.load(sys.stdin)
+    try:
+        payload = json.load(sys.stdin)
+    except (json.JSONDecodeError, ValueError):
+        return 0
     decision_id = resolve_decision_id(os.getppid())
 
     tool_name = payload.get("toolName") or payload.get("tool_name") or ""
