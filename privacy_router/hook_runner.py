@@ -467,7 +467,8 @@ _RG_VALUE_FLAGS_FOR_PATHS = frozenset({
 
 _READERS_WITH_PATH_OUTPUT = frozenset({
     "cat", "head", "tail", "grep", "rg", "ag", "awk", "sed",
-    "less", "more", "xxd", "strings", "diff", "cut", "bat",
+    "less", "more", "xxd", "strings", "diff", "cut", "sort",
+    "uniq", "wc", "nl", "paste", "comm", "join", "bat",
     "base64", "od", "hexdump", "openssl", "xargs", "tar", "zip",
     "gzip", "bzip2", "xz", "zstd", "cp", "install", "rsync", "dd",
 })
@@ -735,6 +736,42 @@ def _command_substitution_reads_sensitive_file(command: str) -> bool:
     return bool(subst_reader_re.search(command) and _SENSITIVE_FILE_RE.search(command))
 
 
+def _process_substitution_commands(command: str) -> list[str]:
+    commands: list[str] = []
+    i = 0
+    while i < len(command) - 2:
+        if command[i:i + 2] not in {"<(", ">("}:
+            i += 1
+            continue
+        start = i + 2
+        depth = 1
+        j = start
+        in_single = False
+        in_double = False
+        while j < len(command):
+            ch = command[j]
+            if ch == "'" and not in_double:
+                in_single = not in_single
+            elif ch == '"' and not in_single:
+                in_double = not in_double
+            elif ch == "\\" and j + 1 < len(command):
+                j += 1
+            elif not in_single and not in_double:
+                if command[j:j + 2] in {"<(", ">("}:
+                    depth += 1
+                    j += 1
+                elif ch == ")":
+                    depth -= 1
+                    if depth == 0:
+                        inner = command[start:j].strip()
+                        if inner:
+                            commands.append(inner)
+                        break
+            j += 1
+        i = j + 1
+    return commands
+
+
 def _extract_grep_pattern(command: str) -> str | None:
     """Extract the PATTERN argument from a grep command."""
     tokens = _normalized_command_tokens(command)
@@ -794,6 +831,10 @@ def _structural_risky_match(command: str) -> bool:
         return True
 
     from privacy_router.hook_policy import _split_compound_command, _extract_rg_pattern, _extract_rg_e_patterns
+
+    for nested_command in _process_substitution_commands(command):
+        if _structural_risky_match(nested_command):
+            return True
 
     # Commands that produce text output — their arguments are not executed
     # UNLESS they contain command substitution $(...) or backticks.

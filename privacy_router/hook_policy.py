@@ -78,7 +78,8 @@ NON_SENSITIVE_ENTITY_GROUPS = {"private_date"}
 _CRUD_READ_COMMANDS = frozenset({
     "cat", "head", "tail", "grep", "rg", "ag", "awk",
     "jq", "less", "more", "xxd", "strings", "file",
-    "wc", "diff", "cut", "sort", "uniq", "curl", "wget",
+    "wc", "nl", "paste", "comm", "join",
+    "diff", "cut", "sort", "uniq", "curl", "wget",
     "base64", "od", "hexdump", "openssl", "xargs", "tar", "zip",
     "gzip", "bzip2", "xz", "zstd", "dd",
     "bat", "fd",

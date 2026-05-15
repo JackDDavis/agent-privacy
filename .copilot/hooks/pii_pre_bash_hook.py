@@ -4,15 +4,23 @@
 Skips # summarize commands (handled by local_summarize_hook.py).
 """
 import json
+import os
 import re
 import sys
 from pathlib import Path
 
 REPO_DIR = Path(__file__).resolve().parent.parent.parent
+VENV_PYTHON = REPO_DIR / ".venv" / "bin" / "python"
+if VENV_PYTHON.exists() and Path(sys.executable).resolve() != VENV_PYTHON.resolve():
+    os.execv(str(VENV_PYTHON), [str(VENV_PYTHON), __file__, *sys.argv[1:]])
+
 if str(REPO_DIR) not in sys.path:
     sys.path.insert(0, str(REPO_DIR))
 
-from privacy_router.hook_runner import handle_pre_bash  # noqa: E402
+try:
+    from privacy_router.hook_runner import handle_pre_bash  # noqa: E402
+except Exception:  # pragma: no cover - import failure path is exercised by installed hooks
+    handle_pre_bash = None
 
 _SUMMARIZE_RE = re.compile(r"#\s*summarize\b", re.IGNORECASE)
 
@@ -39,6 +47,8 @@ def main() -> int:
         return 0
 
     try:
+        if handle_pre_bash is None:
+            raise RuntimeError("privacy_router unavailable")
         result = handle_pre_bash(payload)
     except Exception:
         result = {

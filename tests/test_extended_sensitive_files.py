@@ -128,6 +128,13 @@ class SensitiveReadCommandSetTests(unittest.TestCase):
             "rg -etoken .env",
             "rg --regexp=token .env",
             "cut -d= -f1 .env",
+            "sort .env",
+            "uniq .env",
+            "wc -l .env",
+            "nl .env",
+            "paste .env",
+            "comm .env other",
+            "join .env other",
         ]
         for command in commands:
             with self.subTest(command=command):
@@ -235,6 +242,16 @@ class SensitiveReadCommandSetTests(unittest.TestCase):
         self.assertTrue(_structural_risky_match("echo $(tar -cf - .env)"))
         self.assertTrue(_structural_risky_match("echo $(gzip -c .env)"))
 
+    def test_process_substitution_readers_are_risky(self):
+        commands = [
+            "paste <(head .env)",
+            "comm <(sort .env) <(echo x)",
+            "diff <(sort .env) <(sort .env.example)",
+        ]
+        for command in commands:
+            with self.subTest(command=command):
+                self.assertTrue(_structural_risky_match(command))
+
 
 class EtcShadowPasswdTests(unittest.TestCase):
     """Tests for /etc/shadow and /etc/passwd detection."""
@@ -311,7 +328,7 @@ class InstalledAgentPreBashHookTests(unittest.TestCase):
         for hook in hooks:
             with self.subTest(hook=hook):
                 proc = subprocess.run(
-                    [sys.executable, str(hook)],
+                    [str(hook)],
                     input=json.dumps({"tool_input": {"command": "head .env"}, "toolName": "Bash", "tool_name": "Bash"}),
                     text=True,
                     capture_output=True,

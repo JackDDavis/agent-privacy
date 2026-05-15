@@ -121,6 +121,20 @@ class CrudClassificationEdgeCases(unittest.TestCase):
     def test_sed_without_i_is_read(self):
         self.assertEqual(classify_crud_operation("sed 's/foo/bar/' file.txt"), "read")
 
+    def test_stdout_reader_family_is_read(self):
+        commands = [
+            "sort file.txt",
+            "uniq file.txt",
+            "wc -l file.txt",
+            "nl file.txt",
+            "paste file.txt",
+            "comm file.txt other.txt",
+            "join file.txt other.txt",
+        ]
+        for command in commands:
+            with self.subTest(command=command):
+                self.assertEqual(classify_crud_operation(command), "read")
+
     # ===== WRITE COMMANDS =====
 
     def test_touch_is_write(self):
