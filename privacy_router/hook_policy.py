@@ -262,6 +262,8 @@ class _ExecutionModifierSpec:
     boolean_options: frozenset[str] = field(default_factory=frozenset)
     value_prefixes: tuple[str, ...] = ()
     boolean_prefixes: tuple[str, ...] = ()
+    command_value_options: frozenset[str] = field(default_factory=frozenset)
+    command_value_prefixes: tuple[str, ...] = ()
     shell_command_options: frozenset[str] = field(default_factory=frozenset)
     no_command_options: frozenset[str] = field(default_factory=frozenset)
     positional_before_command: int = 0
@@ -327,6 +329,47 @@ _EXECUTION_MODIFIER_SPECS: dict[str, _ExecutionModifierSpec] = {
         boolean_options=frozenset({"-l", "--localalloc", "-b", "--balancing", "--all", "--strict"}),
         no_command_options=frozenset({"-s", "--show", "-H", "--hardware"}),
     ),
+    "daemonize": _ExecutionModifierSpec(
+        value_options=frozenset({
+            "-a", "--append", "-c", "--chdir", "-e", "--errlog", "-o", "--output",
+            "-p", "--pidfile", "-l", "--lockfile", "-u", "--user", "-E", "--env",
+        }),
+        value_prefixes=(
+            "-a", "-c", "-e", "-o", "-p", "-l", "-u", "-E",
+            "--append=", "--chdir=", "--errlog=", "--output=", "--pidfile=",
+            "--lockfile=", "--user=", "--env=",
+        ),
+        boolean_options=frozenset({"-v", "--verbose", "-h", "--help"}),
+    ),
+    "start-stop-daemon": _ExecutionModifierSpec(
+        value_options=frozenset({
+            "--pidfile", "--name", "--user", "--group", "--chuid", "--chroot",
+            "--chdir", "--nicelevel", "--iosched", "--procsched", "--retry",
+            "--umask", "--output", "--make-pidfile", "-p", "-n", "-u", "-g",
+            "-c", "-r", "-d", "-N", "-I", "-P", "-R", "-k", "-O", "-m",
+        }),
+        value_prefixes=(
+            "--pidfile=", "--name=", "--user=", "--group=", "--chuid=",
+            "--chroot=", "--chdir=", "--nicelevel=", "--iosched=",
+            "--procsched=", "--retry=", "--umask=", "--output=",
+        ),
+        boolean_options=frozenset({
+            "--start", "--background", "--notify-await", "--remove-pidfile",
+            "--verbose", "--quiet", "--oknodo", "--test", "--help",
+            "-S", "-b", "-v", "-q", "-o", "-t",
+        }),
+        command_value_options=frozenset({"--exec", "-x"}),
+        command_value_prefixes=("--exec=", "-x"),
+        no_command_options=frozenset({"--stop", "--status", "--version", "-K", "-T", "-V"}),
+    ),
+    "envdir": _ExecutionModifierSpec(positional_before_command=1),
+    "setuidgid": _ExecutionModifierSpec(positional_before_command=1),
+    "envuidgid": _ExecutionModifierSpec(positional_before_command=1),
+    "setlock": _ExecutionModifierSpec(
+        boolean_options=frozenset({"-n", "-N", "-x", "-X"}),
+        positional_before_command=1,
+    ),
+    "pgrphack": _ExecutionModifierSpec(),
 }
 _EXECUTION_MODIFIERS = frozenset(_EXECUTION_MODIFIER_SPECS)
 
@@ -469,14 +512,37 @@ def _execution_modifier_command(tokens: list[str]) -> str | None:
     wrapper = _token_basename(tokens[0])
     spec = _EXECUTION_MODIFIER_SPECS[wrapper]
     i = 1
+    command_from_option: list[str] | None = None
 
     while i < len(tokens):
         tok = tokens[i]
         if tok == "--":
             i += 1
+            if command_from_option:
+                return _command_from_tokens(command_from_option + tokens[i:])
             break
         if tok in spec.no_command_options:
             return None
+        if tok in spec.command_value_options and i + 1 < len(tokens):
+            command_from_option = [tokens[i + 1]]
+            i += 2
+            continue
+        command_value_option = next(
+            (opt for opt in spec.command_value_options if opt.startswith("--") and tok.startswith(f"{opt}=")),
+            None,
+        )
+        if command_value_option:
+            command_from_option = [tok.split("=", 1)[1]]
+            i += 1
+            continue
+        command_value_prefix = next(
+            (prefix for prefix in spec.command_value_prefixes if tok.startswith(prefix) and tok != prefix),
+            None,
+        )
+        if command_value_prefix:
+            command_from_option = [tok[len(command_value_prefix):]]
+            i += 1
+            continue
         if tok in spec.shell_command_options and i + 1 < len(tokens):
             return tokens[i + 1]
         if any(tok.startswith(f"{opt}=") for opt in spec.shell_command_options if opt.startswith("--")):
@@ -500,6 +566,9 @@ def _execution_modifier_command(tokens: list[str]) -> str | None:
             i += 1
             continue
         break
+
+    if command_from_option:
+        return _command_from_tokens(command_from_option + tokens[i:])
 
     i += spec.positional_before_command
 

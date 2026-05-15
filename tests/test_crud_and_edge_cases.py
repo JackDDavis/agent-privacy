@@ -68,6 +68,14 @@ class CrudClassificationEdgeCases(unittest.TestCase):
             "flock -c \"head file.txt\" /tmp/lock",
             "taskset -c 0 /usr/bin/head file.txt",
             "numactl --cpunodebind=0 /usr/bin/head file.txt",
+            "daemonize /usr/bin/head file.txt",
+            "daemonize -p /tmp/head.pid /usr/bin/head file.txt",
+            "start-stop-daemon --start --exec /usr/bin/head -- file.txt",
+            "start-stop-daemon --start --exec=/usr/bin/head -- file.txt",
+            "start-stop-daemon --start -x/usr/bin/head -- file.txt",
+            "envdir /tmp/env /usr/bin/head file.txt",
+            "setuidgid root /usr/bin/head file.txt",
+            "setlock /tmp/lock /usr/bin/head file.txt",
             "timeout 5 nice -n 10 stdbuf -o0 setsid flock /tmp/lock taskset -c 0 numactl --cpunodebind=0 /usr/bin/head file.txt",
         ]
         for command in commands:
