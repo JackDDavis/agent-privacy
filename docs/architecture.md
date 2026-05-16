@@ -88,8 +88,9 @@ Responsibilities:
 
 Important behavior:
 
-- bounded file inspection at medium risk can use DIRECT
-- low/medium prompt-sensitive handoffs can use DIRECT
+- bounded file inspection can use DIRECT
+- prompt-sensitive handoffs can use DIRECT even when the input is high risk, because DIRECT is local/private
+- high-risk file content can use DIRECT when only a minimal shaped summary is needed
 - bash-command handoffs always use OPENCLAW
 - unknown combinations default to OPENCLAW
 

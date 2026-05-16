@@ -107,11 +107,15 @@ def main() -> int:
         degraded = True
         nlp_scanners = {"nlp_filter": {"available": False, "high_risk_spans": 0,
                                        "medium_risk_spans": 0, "low_risk_spans": 0}}
+        resp = build_claude_response(RiskLevel.High, hook_type="prompt")
+        if resp:
+            resp["reason"] = "[PII GUARD: filter unavailable — output not scanned]"
+            print(json.dumps(resp))
         emit_audit(decision_id=decision_id, agent=AGENT, hook_event="prompt",
-                   content=prompt, t0=t0, action="allow",
+                   content=prompt, t0=t0, action="block",
                    matched_policy="degraded", reason="filter unavailable",
                    scanners=nlp_scanners, degraded=True)
-        return 0  # fail-open
+        return 0  # fail-closed
 
     scanners: dict = {}
     risk = classify(prompt, data, scanners=scanners)

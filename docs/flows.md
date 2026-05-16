@@ -95,20 +95,19 @@ On success, the downstream agent receives a `[LOCAL AGENT RESULT]` payload.
 ```mermaid
 flowchart TD
     A[Handoff request] --> B{Source / policy / risk}
-    B -->|bounded_source_inspection + medium| C[DIRECT]
-    B -->|prompt_sensitive_content + low or medium| C
+    B -->|bounded_source_inspection| C[DIRECT]
+    B -->|prompt_sensitive_content| C
     B -->|prompt_redact_upgraded_to_handoff| C
+    B -->|high_risk_entities + file_content| C
     B -->|bash_command| D[OPENCLAW]
     B -->|secret_search + high| D
-    B -->|high_risk_entities + high| D
-    B -->|prompt_sensitive_content + high| D
     B -->|unknown combination| D
 ```
 
 The current route selection is intentionally conservative:
 
-- DIRECT is used for bounded summarization-style tasks where a minimal structured answer is sufficient
-- OPENCLAW is used for command-oriented, high-risk, and unknown cases
+- DIRECT is local/private and may receive high-risk content for bounded summarization, minimal extraction, and shaped return payloads
+- OPENCLAW is used for command-oriented, agentic/tool-heavy, and unknown cases
 - backend failures propagate as handoff failures rather than silently falling back
 
 ## Tool-output flow

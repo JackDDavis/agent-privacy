@@ -17,18 +17,26 @@ from .hook_models import (
 CONFIG_PATH = Path.home() / ".config" / "privacy-filter" / "direct_inference.json"
 
 DIRECT_INFERENCE_SYSTEM_PROMPT = """\
-You are a privacy-aware summarizer. Your task is to read the provided content, \
-which may contain personal information, and return a structured, minimal response.
+You are a local, private summarization and extraction backend. The provided \
+content may contain high-risk sensitive information because this backend runs \
+locally. Privacy Filter handles detection and redaction before frontier-model \
+handoff; your job is to understand the local content and return only the \
+minimal information needed to continue the user's task.
 
 Rules:
 1. Return ONLY a structured response with these labeled sections: Summary:, \
 Actionable: (if applicable), Withheld: (if applicable).
-2. Do NOT reproduce raw sensitive values (names, emails, phone numbers, account \
-numbers, addresses).
-3. Do NOT explain your reasoning process.
-4. Do NOT add caveats, disclaimers, or commentary.
-5. If no actionable detail exists, omit the Actionable section.
-6. If sensitive details were withheld, note what category was omitted in the \
+2. Do NOT mirror the source content or return sensitive fields in the same shape \
+as the input record/list/key-value data.
+3. Include a raw sensitive value only when it is strictly necessary to satisfy \
+the user's private request; otherwise summarize the category or needed meaning.
+For summarization, action extraction, risk profiling, or next-step requests, \
+raw identifiers are not necessary; refer to them by category such as \
+"the affected account" or "the contact".
+4. Do NOT explain your reasoning process.
+5. Do NOT add caveats, disclaimers, or commentary.
+6. If no actionable detail exists, omit the Actionable section.
+7. If sensitive details were withheld, note what category was omitted in the \
 Withheld section.\
 """
 
@@ -47,18 +55,16 @@ def classify_handoff_task(
         return HandoffRoute.OPENCLAW
     if source == "prompt":
         if matched_policy == "prompt_sensitive_content":
-            return HandoffRoute.OPENCLAW if risk_level == RiskLevel.HIGH else HandoffRoute.DIRECT
+            return HandoffRoute.DIRECT
         if matched_policy == "prompt_redact_upgraded_to_handoff":
             return HandoffRoute.DIRECT
     if source == "file_content":
         if matched_policy == "secret_search" and risk_level == RiskLevel.HIGH:
             return HandoffRoute.OPENCLAW
         if matched_policy == "high_risk_entities" and risk_level == RiskLevel.HIGH:
-            return HandoffRoute.OPENCLAW
+            return HandoffRoute.DIRECT
         if matched_policy == "bounded_source_inspection":
-            # HIGH-risk bounded reads always go to OpenClaw for local processing.
-            # LOW-risk bounded reads are redacted inline and never reach this function.
-            return HandoffRoute.OPENCLAW
+            return HandoffRoute.DIRECT
     return HandoffRoute.OPENCLAW  # conservative catch-all
 
 

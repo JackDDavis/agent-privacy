@@ -47,13 +47,10 @@ def _decision(matched_policy="bounded_source_inspection", risk_level=RiskLevel.M
 class TestClassifyHandoffTaskDirect(unittest.TestCase):
 
     def test_file_content_bounded_source_inspection_medium(self):
-        # After the bounded read policy fix, MEDIUM risk bounded reads no longer
-        # occur (LOW-risk redacts inline, HIGH-risk hands off). But if they did,
-        # they'd route to OpenClaw for safety.
         route = classify_handoff_task(
             "file_content", "cat notes.txt", "bounded_source_inspection", RiskLevel.MEDIUM
         )
-        self.assertEqual(route, HandoffRoute.OPENCLAW)
+        self.assertEqual(route, HandoffRoute.DIRECT)
 
     def test_prompt_sensitive_content_low(self):
         route = classify_handoff_task(
@@ -64,6 +61,18 @@ class TestClassifyHandoffTaskDirect(unittest.TestCase):
     def test_prompt_sensitive_content_medium(self):
         route = classify_handoff_task(
             "prompt", "", "prompt_sensitive_content", RiskLevel.MEDIUM
+        )
+        self.assertEqual(route, HandoffRoute.DIRECT)
+
+    def test_prompt_sensitive_content_high(self):
+        route = classify_handoff_task(
+            "prompt", "", "prompt_sensitive_content", RiskLevel.HIGH
+        )
+        self.assertEqual(route, HandoffRoute.DIRECT)
+
+    def test_file_content_high_risk_entities_high(self):
+        route = classify_handoff_task(
+            "file_content", "cat creds.txt", "high_risk_entities", RiskLevel.HIGH
         )
         self.assertEqual(route, HandoffRoute.DIRECT)
 
@@ -93,18 +102,6 @@ class TestClassifyHandoffTaskOpenClaw(unittest.TestCase):
     def test_file_content_secret_search_high(self):
         route = classify_handoff_task(
             "file_content", "rg secrets .env", "secret_search", RiskLevel.HIGH
-        )
-        self.assertEqual(route, HandoffRoute.OPENCLAW)
-
-    def test_file_content_high_risk_entities_high(self):
-        route = classify_handoff_task(
-            "file_content", "cat creds.txt", "high_risk_entities", RiskLevel.HIGH
-        )
-        self.assertEqual(route, HandoffRoute.OPENCLAW)
-
-    def test_prompt_sensitive_content_high(self):
-        route = classify_handoff_task(
-            "prompt", "", "prompt_sensitive_content", RiskLevel.HIGH
         )
         self.assertEqual(route, HandoffRoute.OPENCLAW)
 

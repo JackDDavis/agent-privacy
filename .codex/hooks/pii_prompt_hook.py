@@ -117,8 +117,12 @@ def main() -> int:
 
         data = filter_text(prompt, timeout=TIMEOUT_FAST)
         if data is None:
+            resp = build_codex_response(RiskLevel.High, hook_type="prompt")
+            if resp:
+                resp["reason"] = "[PII GUARD: filter unavailable — output not scanned]"
+                print(json.dumps(resp))
             emit_audit(decision_id=decision_id, agent=AGENT, hook_event="prompt",
-                       content=prompt, t0=t0, action="allow",
+                       content=prompt, t0=t0, action="block",
                        matched_policy="degraded", reason="filter unavailable",
                        scanners={"nlp_filter": {"available": False,
                                                 "high_risk_spans": 0,
