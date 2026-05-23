@@ -190,10 +190,22 @@ def main() -> int:
         redacted = data.get("redacted", output)
         suffix = "\n\n[PII GUARD: truncated content beyond 50KB was not scanned]" \
             if len(output) > MAX_SCAN_BYTES else ""
-        print(json.dumps({
-            "continue": False,
-            "stopReason": "[PII GUARD: sensitive content redacted]\n\n" + redacted + suffix,
-        }))
+        # Summarise what was detected; do not echo the full output.
+        entity_types = sorted({
+            s.get("entity_group", "?")
+            for s in data.get("spans", [])
+            if s.get("entity_group")
+        })
+        entity_summary = f"Detected: {', '.join(entity_types)}" if entity_types else ""
+        preview_limit = 300
+        preview = redacted[:preview_limit]
+        if len(redacted) > preview_limit:
+            preview += f"\n... [{len(redacted) - preview_limit} chars not shown]"
+        stop_msg = "[PII GUARD: sensitive content redacted]"
+        if entity_summary:
+            stop_msg += f"\n{entity_summary}"
+        stop_msg += "\n\nRedacted preview:\n" + preview + suffix
+        print(json.dumps({"continue": False, "stopReason": stop_msg}))
         emit_audit(decision_id=decision_id, agent=AGENT, hook_event="post_bash",
                    content=output, t0=t0, tool_name=tool_name,
                    risk_level="High", action="redact",

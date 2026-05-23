@@ -355,3 +355,29 @@ class TestClaudePostBashHook:
         }, capsys, filter_mock=mock_ft)
         assert resp is not None
         assert resp["continue"] is False
+
+    @pytest.mark.unit
+    def test_stop_reason_is_truncated(self, capsys):
+        """stopReason must not echo the full output — stays under 600 chars."""
+        large_output = "line with account number 634922034\n" * 30
+        redacted = large_output.replace("634922034", "[ACCOUNT_REDACTED]")
+        data = {
+            "changed": True,
+            "redacted": redacted,
+            "spans": [
+                {"entity_group": "account_number", "score": 0.95,
+                 "word": "634922034", "start": 0, "end": 9},
+            ],
+        }
+        mock_ft = MagicMock(return_value=data)
+        resp, code = _run_hook(post_bash_hook, {
+            "tool_name": "Bash",
+            "tool_response": {"output": large_output},
+        }, capsys, filter_mock=mock_ft)
+        assert resp is not None
+        assert resp["continue"] is False
+        stop_reason = resp.get("stopReason", "")
+        assert len(stop_reason) < 600, (
+            f"stopReason is {len(stop_reason)} chars — should be truncated. "
+            f"First 200: {stop_reason[:200]!r}"
+        )
