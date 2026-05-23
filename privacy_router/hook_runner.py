@@ -1034,6 +1034,31 @@ def _is_single_metadata_command(command: str) -> bool:
     return len(tokens) >= 2 and (cmd_name, tokens[1]) in _METADATA_TWO_WORD_CMDS
 
 
+def _all_spans_in_safe_ranges(scan) -> bool:
+    """True if every NER span overlaps with a safe_path_range.
+
+    When the only flagged text is file paths (safe_path_ranges computed by the
+    filter service), the command carries no real PII — just ordinary paths.
+    The NER model may extend slightly beyond the path boundary, so we check
+    for overlap rather than full containment.
+    """
+    if not scan.spans:
+        return True
+    safe_ranges = [
+        (r.get("start", 0) if isinstance(r, dict) else r.start,
+         r.get("end", 0) if isinstance(r, dict) else r.end)
+        for r in (scan.safe_path_ranges or [])
+    ]
+    if not safe_ranges:
+        return False
+    for span in scan.spans:
+        s_start = span.get("start", 0) if isinstance(span, dict) else span.start
+        s_end = span.get("end", 0) if isinstance(span, dict) else span.end
+        if not any(s_start <= sr_end and s_end >= sr_start for sr_start, sr_end in safe_ranges):
+            return False
+    return True
+
+
 def _intercept_via_handoff(command: str) -> dict:
     """Block a pre-bash command that was structurally identified as risky.
 
@@ -1104,7 +1129,10 @@ def handle_pre_bash(payload: dict) -> dict:
 
     # --- Step 5: intercept if the command text itself contains PII and reads data ---
     if scan.changed and _is_bounded_read(command):
-        return _intercept_via_handoff(command)
+        # If every NER span falls within a safe-path range, the scan only
+        # flagged file paths in the command — not real PII.  Allow through.
+        if not _all_spans_in_safe_ranges(scan):
+            return _intercept_via_handoff(command)
 
     return {}
 

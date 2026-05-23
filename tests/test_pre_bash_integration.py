@@ -167,6 +167,45 @@ class PreBashPipelineIntegrationTests(unittest.TestCase):
         result = handle_pre_bash({"tool_input": {"command": "cat readme.txt"}})
         self.assertEqual(result, {})
 
+    # ===== SAFE PATH RANGE EXEMPTION =====
+
+    @patch("privacy_router.hook_runner.scan_text")
+    def test_bounded_read_with_only_safe_path_spans_passes(self, mock_scan, _cfg, _audit):
+        """ls with a file path that NER flags as private_url must pass when
+        the spans overlap with safe_path_ranges."""
+        cmd = "ls -la /home/jack/privacy-filter/agent-tools/"
+        mock_scan.return_value = FilterScanResult(
+            original=cmd,
+            redacted="ls -la /home/jack/privacy-filter/agent-tools[PRIVATE_URL]",
+            spans=[
+                {"entity_group": "private_url", "score": 0.9, "word": "la /home/jack/privacy-filter/agent-tools", "start": 4, "end": 44},
+                {"entity_group": "private_url", "score": 0.92, "word": "/", "start": 44, "end": 45},
+            ],
+            changed=True,
+            safe_path_ranges=[{"start": 7, "end": 44}],
+            url_replacements=[],
+        )
+        result = handle_pre_bash({"tool_input": {"command": cmd}})
+        self.assertEqual(result, {}, f"Command should pass — path spans overlap safe_path_ranges, got {result}")
+
+    @patch("privacy_router.hook_runner.scan_text")
+    def test_bounded_read_with_real_pii_still_intercepted(self, mock_scan, _cfg, _audit):
+        """cat with real PII in the command must still be intercepted even with safe paths."""
+        cmd = "cat user@example.com /home/jack/privacy-filter/README.md"
+        mock_scan.return_value = FilterScanResult(
+            original=cmd,
+            redacted="cat [PRIVATE_EMAIL] /home/jack/privacy-filter/README.md",
+            spans=[
+                {"entity_group": "private_email", "score": 0.95, "word": "user@example.com", "start": 4, "end": 20},
+                {"entity_group": "private_url", "score": 0.9, "word": "/home/jack/privacy-filter/README.md", "start": 21, "end": 55},
+            ],
+            changed=True,
+            safe_path_ranges=[{"start": 21, "end": 55}],
+            url_replacements=[],
+        )
+        result = handle_pre_bash({"tool_input": {"command": cmd}})
+        self.assertEqual(result["decision"], "block")
+
     # ===== EDGE CASES =====
 
     def test_empty_tool_input(self, _cfg, _audit):
