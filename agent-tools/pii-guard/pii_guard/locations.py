@@ -24,6 +24,7 @@ TRUSTED_ROOTS: list[str] = [
     f"{_HOME}/privacy_router/",
     f"{_HOME}/docs/",
     f"{_HOME}/.venvs/",
+    f"{_HOME}/privacy-filter/",
 ]
 
 _WSL_UNC_HOME_RE = re.compile(r"^//wsl\.localhost/[^/]+/home/([^/]+)(?=/|$)")
