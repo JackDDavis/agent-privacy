@@ -1,4 +1,5 @@
 # privacy-filter
+[![MIT License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 PII guard hooks for AI agent runtimes (Codex, Claude Code, Copilot CLI).
 
@@ -41,6 +42,38 @@ Copilot has an additional `pii_pre_tool_hook.py` that enforces a prompt-level PI
 | Codex | `decision: "block"` with redacted feedback | Block rather than imply unsupported replacement |
 
 `additionalContext` is treated as advisory only. It can explain what happened, but it is not used as a substitute for replacing the original tool result.
+
+---
+
+## Installation / Getting Started
+
+```bash
+git clone https://github.com/<your-org-or-user>/privacy-filter.git
+cd privacy-filter
+
+python -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt
+pip install -e agent-tools/pii-guard
+```
+
+Configure the inference endpoints for your setup:
+
+```bash
+# Local inference
+export PII_GUARD_FILTER_URL="http://localhost:8005/filter"
+export PII_GUARD_OLLAMA_URL="http://localhost:11434"
+
+# Remote / LAN inference
+export PII_GUARD_FILTER_URL="http://your-inference-host:8005/filter"
+export PII_GUARD_OLLAMA_URL="http://your-inference-host:11434"
+```
+
+Install the hooks and local config:
+
+```bash
+bash install.sh
+```
+
+If these environment variables are unset, deterministic patterns still protect against obvious high-risk content; NLP-backed detection features degrade gracefully.
 
 ---
 
@@ -183,12 +216,10 @@ python -m pytest agent-tools/pii-guard/tests/ -m integration -v
 ## Current status
 
 The current implementation includes shared detector logic, thin installed adapters, post-tool replacement contracts, live hook probes, and adversarial shell-output regressions.
+See the project issues for current status and roadmap details.
 
 | Spec component | Status |
 |----------------|--------|
-| [spec.md](specs/003-pii-guard-detectors/spec.md) | ✅ Complete |
-| [plan.md](specs/003-pii-guard-detectors/plan.md) | ✅ Complete |
-| [tasks.md](specs/003-pii-guard-detectors/tasks.md) | ✅ 35 tasks defined |
 | `pii_guard.audit` + JSONL log + CLI (US1) | ✅ Implemented + tested |
 | `pii_guard.secrets` + hook wiring (US2) | ✅ Implemented + tested |
 | `pii_guard.injection` client + post-bash banner (US3) | ✅ Client implemented; endpoint configurable |
@@ -205,3 +236,13 @@ The current implementation includes shared detector logic, thin installed adapte
 - **SC-004 injection scoping** — `mcp__outlook-read-email` triggers the scan; `Read` of a local file with identical injection text does not.
 - **SC-005 CLI under 3 s on 10k entries** — verified via `test_decisions_cli.py::test_decisions_cli_stats`.
 - **SC-006 concurrent log integrity** — 10 worker processes × 20 writes produce 200 parseable JSONL lines.
+
+---
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for development workflow and guidelines.
+
+## License
+
+This project is licensed under the MIT License — see [LICENSE](LICENSE) for details.

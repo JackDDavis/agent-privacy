@@ -11,11 +11,12 @@ Run all:
 Unit only (no network):
     pytest tests/test_pii_prompt_hook.py -v -m unit
 
-Integration (requires jdNorth /filter endpoint):
+Integration (requires live /filter service endpoint):
     pytest tests/test_pii_prompt_hook.py -v -m integration
 """
 import io
 import json
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -32,6 +33,7 @@ import pii_pre_tool_hook as pre_tool_hook  # noqa: E402
 
 _PENDING_DIR = Path(tempfile.gettempdir()) / "copilot_pii_pending"
 _FLAG = _PENDING_DIR / "pii_finding.json"
+LIVE_FILTER_ENV_REASON = "requires PII_GUARD_FILTER_URL"
 
 # ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -628,6 +630,7 @@ def test_low_risk_name_allowed_on_copilot(capsys):
 
 # ─── Integration tests (real /filter endpoint) ────────────────────────────────
 
+@pytest.mark.skipif(not os.environ.get("PII_GUARD_FILTER_URL"), reason=LIVE_FILTER_ENV_REASON)
 @pytest.mark.integration
 def test_integration_phone_denied_real_filter(capsys):
     """Real OPF service detects the phone and prompt hook handles it directly."""
@@ -641,6 +644,7 @@ def test_integration_phone_denied_real_filter(capsys):
     assert "415-743-9897" not in output["responseContent"]
 
 
+@pytest.mark.skipif(not os.environ.get("PII_GUARD_FILTER_URL"), reason=LIVE_FILTER_ENV_REASON)
 @pytest.mark.integration
 def test_integration_clean_prompt_passes_through(capsys):
     """Clean prompt passes through with real /filter."""

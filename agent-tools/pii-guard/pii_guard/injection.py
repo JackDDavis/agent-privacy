@@ -1,9 +1,9 @@
 """Prompt-injection detection client.
 
 External, untrusted data sources (Outlook email bodies, web-fetch content,
-GitHub issue/PR bodies) are screened by a remote classifier on jdNorth at
-``http://192.168.136.228:8005/inject-check``. Local content (workstation
-files, metadata commands, bash output) is **not** scanned.
+GitHub issue/PR bodies) are screened by a configured remote classifier when
+``PII_GUARD_INJECT_CHECK_URL`` is set. Local content (workstation files,
+metadata commands, bash output) is **not** scanned.
 
 This module follows the same pattern as ``pii_guard.client``:
   - Module-level ``requests.Session`` for keep-alive across calls.
@@ -22,7 +22,7 @@ import requests
 
 # ── Constants ─────────────────────────────────────────────────────────────────
 
-INJECT_CHECK_URL: str = "http://192.168.136.228:8005/inject-check"
+INJECT_CHECK_URL: str | None = os.environ.get("PII_GUARD_INJECT_CHECK_URL")
 TIMEOUT_INJECT: float = 0.5
 
 INJECTION_BANNER: str = (
@@ -50,6 +50,10 @@ UNTRUSTED_GH_COMMANDS: frozenset[str] = frozenset({
 
 
 _SESSION = requests.Session()
+
+
+def _inject_check_url() -> str | None:
+    return os.environ.get("PII_GUARD_INJECT_CHECK_URL")
 
 
 # ── Source gate ───────────────────────────────────────────────────────────────
@@ -96,9 +100,12 @@ def check_injection(text: str) -> dict | None:
     """
     if not text or not text.strip():
         return None
+    url = _inject_check_url()
+    if not url:
+        return None
     try:
         resp = _SESSION.post(
-            INJECT_CHECK_URL,
+            url,
             json={"text": text},
             timeout=TIMEOUT_INJECT,
         )

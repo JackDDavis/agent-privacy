@@ -1,6 +1,8 @@
 # Contributing
 
-Thanks for contributing to `privacy-router`.
+Thanks for contributing to `agent-privacy`.
+
+Please read our [Code of Conduct](CODE_OF_CONDUCT.md) before contributing.
 
 ## Development workflow
 
@@ -11,17 +13,19 @@ Thanks for contributing to `privacy-router`.
    bash install.sh
    ```
 
-3. Run the test suite before and after changes:
+3. Run the relevant test suites before and after changes:
 
    ```bash
    .venv/bin/python -m pytest tests/ -q
+   .venv/bin/python -m pytest agent-tools/pii-guard/tests/ -q
    ```
 
 ## Project layout
 
-- `docs/` - public-facing documentation
+- `agent-tools/` - shared reusable tooling, including the `pii_guard` package and its tests
+- `docs/` - public-facing documentation, including installation guidance
 - `install/` - install-ready config files and examples
-- `hooks/` - executable host wrappers
+- `hooks/` - repo-level host wrapper scripts for Claude and Codex integrations
 - `tests/` - regression coverage
 
 ## Contribution expectations

@@ -7,10 +7,11 @@ from typing import Any
 
 import requests
 
-FILTER_URL = os.environ.get(
-    "PRIVACY_FILTER_URL",
-    "http://192.168.136.228:8005/filter",
-)
+FILTER_URL = os.environ.get("PII_GUARD_FILTER_URL")
+
+
+def _filter_url() -> str | None:
+    return os.environ.get("PII_GUARD_FILTER_URL")
 
 
 def filter_text(text: str, *, mask_char: str | None = "[REDACTED]") -> dict[str, Any]:
@@ -18,10 +19,14 @@ def filter_text(text: str, *, mask_char: str | None = "[REDACTED]") -> dict[str,
     if mask_char != "[REDACTED]":
         payload["mask_char"] = mask_char
 
+    url = _filter_url()
+    if not url:
+        raise unittest.SkipTest("PII_GUARD_FILTER_URL is not set; skipping live filter endpoint tests")
+
     try:
-        response = requests.post(FILTER_URL, json=payload, timeout=10)
+        response = requests.post(url, json=payload, timeout=10)
     except requests.RequestException as exc:
-        raise unittest.SkipTest(f"privacy filter service unavailable at {FILTER_URL}: {exc}") from exc
+        raise unittest.SkipTest(f"privacy filter service unavailable at {url}: {exc}") from exc
 
     response.raise_for_status()
     return response.json()

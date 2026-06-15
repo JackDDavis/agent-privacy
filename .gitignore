@@ -22,6 +22,8 @@
 # IDE / editors
 .cursor/
 .cursor-server/
+.vscode/
+.idea/
 
 # Virtual environments
 .venvs/
@@ -35,6 +37,10 @@ privacy-filter.log
 # Sensitive / credential stores
 .tokenjuice/
 .claude.json
+.env
+.env.*
+*.pem
+*.key
 
 # Python build artifacts
 __pycache__/
@@ -45,6 +51,10 @@ dist/
 build/
 .pytest_cache/
 
+# OS files
+.DS_Store
+Thumbs.db
+
 # Misc
 .health_ok
 .claude/
@@ -53,3 +63,11 @@ build/
 CLAUDE.md
 docs/archive/
 specs/
+
+# Internal planning docs
+agent-tools/pii-guard/PLAN.md
+docs/superpowers/
+docs/ralph_loop_prompt.md
+docs/prd-template.md
+docs/privacy-handoff-router-prd-2026-04-27.md
+issues/

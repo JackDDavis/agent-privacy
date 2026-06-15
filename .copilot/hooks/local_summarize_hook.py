@@ -14,6 +14,7 @@ so the command executes normally.
 """
 
 import json
+import os
 import re
 import shlex
 import sys
@@ -21,12 +22,20 @@ from pathlib import Path
 
 import requests
 
-OLLAMA_URL = "http://192.168.136.228:11434/api/generate"
+OLLAMA_URL = os.environ.get("PII_GUARD_OLLAMA_URL")
 OLLAMA_MODEL = "qwen3:32b"
 OLLAMA_TIMEOUT = 180
-FILTER_URL = "http://192.168.136.228:8005/filter"
+FILTER_URL = os.environ.get("PII_GUARD_FILTER_URL")
 FILTER_TIMEOUT = 30
 SUMMARIZE_RE = re.compile(r"#\s*summarize\b", re.IGNORECASE)
+
+
+def _ollama_url() -> str | None:
+    return os.environ.get("PII_GUARD_OLLAMA_URL")
+
+
+def _filter_url() -> str | None:
+    return os.environ.get("PII_GUARD_FILTER_URL")
 
 PROMPT_TEMPLATE = (
     "Summarize the following content. Extract and list key points, decisions, "
@@ -51,7 +60,7 @@ def _extract_file_path(command: str) -> Path | None:
 
 def _call_ollama(content: str) -> str:
     resp = requests.post(
-        OLLAMA_URL,
+        _ollama_url(),
         json={
             "model": OLLAMA_MODEL,
             "prompt": PROMPT_TEMPLATE.format(content=content),
@@ -66,7 +75,7 @@ def _call_ollama(content: str) -> str:
 def _scan_for_pii(text: str) -> str:
     """Scan text via the privacy-filter service and return safe content for the frontier.
 
-    The jdNorth /filter endpoint runs openai/privacy-filter (OPF), a local 1.5B-param
+    The configured /filter endpoint runs openai/privacy-filter (OPF), a local 1.5B-param
     bidirectional token classifier. It returns:
       - redacted: text with all PII/secrets replaced by placeholders ([SECRET], [PRIVATE_EMAIL], etc.)
       - changed: bool — whether OPF replaced anything
@@ -80,7 +89,7 @@ def _scan_for_pii(text: str) -> str:
     """
     try:
         resp = requests.post(
-            FILTER_URL,
+            _filter_url(),
             json={"text": text},
             timeout=FILTER_TIMEOUT,
         )
@@ -89,7 +98,7 @@ def _scan_for_pii(text: str) -> str:
     except Exception:
         return f"[PRIVACY FILTER UNAVAILABLE — summary not scanned]\n\n{text}"
 
-    # Use service action if exposed (TODO: add action field to /filter response on jdNorth).
+    # Use service action if exposed (TODO: add action field to /filter response).
     action = data.get("action")
     if action == "block":
         return "[LOCAL SUMMARY WITHHELD — blocked by privacy filter.]"
@@ -116,6 +125,9 @@ def main() -> int:
 
     if not command or not SUMMARIZE_RE.search(command):
         return 0  # not a summarize command — pass through
+
+    if not _ollama_url() or not _filter_url():
+        return 0  # configuration missing — pass through
 
     file_path = _extract_file_path(command)
     if file_path is None:

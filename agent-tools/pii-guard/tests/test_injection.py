@@ -14,6 +14,11 @@ from pii_guard.injection import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _configure_injection_url(monkeypatch):
+    monkeypatch.setenv("PII_GUARD_INJECT_CHECK_URL", "http://classifier.test:8005/inject-check")
+
+
 def test_source_gate_outlook():
     assert _is_untrusted_source("mcp__outlook-read-email") is True
     assert _is_untrusted_source("mcp__outlook-list-folders") is True

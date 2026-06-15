@@ -2,7 +2,7 @@
 
 Three tiers:
   Unit        — fully mocked, no network (fast, always runnable)
-  Integration — mocked Ollama, real /filter endpoint on jdNorth (requires jdNorth up)
+  Integration — mocked Ollama, real /filter service endpoint (requires endpoint up)
   E2E         — real Ollama + real /filter, exercises the complete pipeline (slow)
 
 Run all:
@@ -17,6 +17,7 @@ Unit only:
 
 import io
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -67,6 +68,18 @@ def filter_mock(original: str, redacted: str, changed: bool, spans=None) -> Magi
         "url_replacements": [],
     }
     return m
+
+
+
+
+@pytest.fixture(autouse=True)
+def _configure_service_urls(monkeypatch, request):
+    if request.node.get_closest_marker("integration") or request.node.get_closest_marker("e2e"):
+        return
+    monkeypatch.setenv("PII_GUARD_OLLAMA_URL", "http://ollama.test:11434/api/generate")
+    monkeypatch.setenv("PII_GUARD_FILTER_URL", "http://filter.test:8005/filter")
+
+LIVE_SUMMARIZE_ENV_REASON = "requires PII_GUARD_FILTER_URL and PII_GUARD_OLLAMA_URL"
 
 
 def run_hook_subprocess(payload: dict, timeout: int = 30) -> tuple[dict | None, int]:
@@ -240,7 +253,7 @@ def test_filter_unreachable_returns_warning_plus_summary(capsys, tmp_path):
 
 @pytest.mark.unit
 def test_future_action_block_withholds_summary(capsys, tmp_path):
-    """If jdNorth adds action=block to /filter response, summary is withheld."""
+    """If the filter service adds action=block to /filter response, summary is withheld."""
     f = tmp_path / "doc.md"
     f.write_text("Sensitive content.")
     summary = "This contains very sensitive details."
@@ -302,6 +315,7 @@ def test_string_tool_input(capsys, tmp_path):
 
 # ─── Integration tests (real /filter endpoint, mocked Ollama) ─────────────────
 
+@pytest.mark.skipif(not (os.environ.get("PII_GUARD_FILTER_URL") and os.environ.get("PII_GUARD_OLLAMA_URL")), reason=LIVE_SUMMARIZE_ENV_REASON)
 @pytest.mark.integration
 def test_integration_clean_text_through_real_filter(capsys, tmp_path):
     """Real OPF service confirms clean text passes through unchanged."""
@@ -317,6 +331,7 @@ def test_integration_clean_text_through_real_filter(capsys, tmp_path):
     assert summary in output["stopReason"]
 
 
+@pytest.mark.skipif(not (os.environ.get("PII_GUARD_FILTER_URL") and os.environ.get("PII_GUARD_OLLAMA_URL")), reason=LIVE_SUMMARIZE_ENV_REASON)
 @pytest.mark.integration
 def test_integration_pii_redacted_by_real_filter(capsys, tmp_path):
     """Real OPF service detects and redacts PII — raw values don't reach stopReason."""
@@ -335,6 +350,7 @@ def test_integration_pii_redacted_by_real_filter(capsys, tmp_path):
     assert "[PRIVATE_" in stop or "PRIVATE" in stop
 
 
+@pytest.mark.skipif(not (os.environ.get("PII_GUARD_FILTER_URL") and os.environ.get("PII_GUARD_OLLAMA_URL")), reason=LIVE_SUMMARIZE_ENV_REASON)
 @pytest.mark.integration
 def test_integration_secret_redacted_by_real_filter(capsys, tmp_path):
     """Real OPF detects API key in summary — [SECRET] returned, not blocked."""
@@ -352,6 +368,7 @@ def test_integration_secret_redacted_by_real_filter(capsys, tmp_path):
     assert "WITHHELD" not in stop
 
 
+@pytest.mark.skipif(not (os.environ.get("PII_GUARD_FILTER_URL") and os.environ.get("PII_GUARD_OLLAMA_URL")), reason=LIVE_SUMMARIZE_ENV_REASON)
 @pytest.mark.integration
 def test_integration_account_number_redacted_by_real_filter(capsys, tmp_path):
     """Real OPF detects account number — [ACCOUNT_NUMBER] returned, not blocked."""
@@ -371,6 +388,7 @@ def test_integration_account_number_redacted_by_real_filter(capsys, tmp_path):
 
 # ─── E2E tests (real Ollama + real /filter, slow) ─────────────────────────────
 
+@pytest.mark.skipif(not (os.environ.get("PII_GUARD_FILTER_URL") and os.environ.get("PII_GUARD_OLLAMA_URL")), reason=LIVE_SUMMARIZE_ENV_REASON)
 @pytest.mark.e2e
 def test_e2e_clean_file(tmp_path):
     """Full pipeline: real Ollama summarizes a clean file, real OPF confirms no PII."""
@@ -392,6 +410,7 @@ def test_e2e_clean_file(tmp_path):
     assert "[SECRET]" not in output["stopReason"]
 
 
+@pytest.mark.skipif(not (os.environ.get("PII_GUARD_FILTER_URL") and os.environ.get("PII_GUARD_OLLAMA_URL")), reason=LIVE_SUMMARIZE_ENV_REASON)
 @pytest.mark.e2e
 def test_e2e_file_with_pii(tmp_path):
     """Full pipeline: real Ollama summarizes a file with PII, real OPF redacts it."""
