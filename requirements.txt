@@ -1,7 +1,2 @@
-torch
-transformers
-accelerate
-safetensors
-fastapi
-uvicorn[standard]
-requests
+# Full install (core + service). For lightweight install, use requirements-core.txt instead.
+-r requirements-service.txt

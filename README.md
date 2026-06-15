@@ -55,14 +55,36 @@ Copilot has an additional `pii_pre_tool_hook.py` that enforces a prompt-level PI
 
 ---
 
-## Installation / Getting Started
+## Getting Started
+
+### Quick start — try the detection library (5 minutes, no GPU)
+
+The `pii_guard` library runs entirely in-process with deterministic patterns and [`detect-secrets`](https://github.com/Yelp/detect-secrets). No filter service, no torch, no GPU required.
 
 ```bash
-git clone https://github.com/<your-org-or-user>/privacy-filter.git
-cd privacy-filter
+git clone https://github.com/JackDDavis/agent-privacy.git
+cd agent-privacy
 
-python -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt
+python -m venv .venv && source .venv/bin/activate
+pip install -r requirements-core.txt
 pip install -e agent-tools/pii-guard
+```
+
+Then open the interactive walkthrough:
+
+```bash
+pip install jupyter
+jupyter notebook notebooks/quickstart.ipynb
+```
+
+The [quickstart notebook](notebooks/quickstart.ipynb) covers pattern detection, credential scanning, risk classification, CRUD gating, redaction, and audit logging — all without the filter service.
+
+### Full deployment — with NLP filter service
+
+For NLP-based entity recognition (names in context, partial addresses, etc.), install the full dependencies and run the filter service:
+
+```bash
+pip install -r requirements-service.txt
 ```
 
 Configure the inference endpoints for your setup:
@@ -82,6 +104,8 @@ Install the hooks and local config:
 ```bash
 bash install.sh
 ```
+
+See the [filter service notebook](notebooks/filter_service.ipynb) for an interactive walkthrough of the NLP pipeline, or [docs/installation.md](docs/installation.md) for production deployment.
 
 If these environment variables are unset, deterministic patterns still protect against obvious high-risk content; NLP-backed detection features degrade gracefully.
 
