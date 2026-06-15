@@ -204,7 +204,7 @@ Entropy-only detectors (`Base64HighEntropyString`, `HexHighEntropyString`) are s
 External, untrusted data sources are screened by the configured injection classifier. Local content (workstation files, metadata commands, `Bash` output that isn't a `gh issue|pr view`) is **not** scanned — no remote call, no audit overhead.
 
 **Untrusted sources** (source gate):
-- `mcp__outlook-*` tools (email)
+- Email tools (MCP tool names matching `mcp__*-email*` patterns)
 - `web_fetch` / `WebFetch`
 - `gh issue view`, `gh pr view`, `gh issue list`, `gh pr list`
 - Override: `PRIVACY_INJECTION_CHECK_ALL=1` forces a scan on all post-tool outputs.
@@ -273,7 +273,7 @@ See the project issues for current status and roadmap details.
 - **SC-001 latency** — prompt hook p50 ≈ 77 ms, p95 ≈ 80 ms (well within 100 ms / 200 ms budgets) with all new detectors active.
 - **SC-002 no raw credentials in log** — confirmed via end-to-end smoke; AWS-key prompt blocked across all three agents with no raw value in stdout or `decisions.jsonl`.
 - **SC-003 100% credential test coverage** — AWS, GitHub, OpenAI, JWT, and PEM private key patterns all detected.
-- **SC-004 injection scoping** — `mcp__outlook-read-email` triggers the scan; `Read` of a local file with identical injection text does not.
+- **SC-004 injection scoping** — email MCP tools trigger the scan; `Read` of a local file with identical injection text does not.
 - **SC-005 CLI under 3 s on 10k entries** — verified via `test_decisions_cli.py::test_decisions_cli_stats`.
 - **SC-006 concurrent log integrity** — 10 worker processes × 20 writes produce 200 parseable JSONL lines.
 

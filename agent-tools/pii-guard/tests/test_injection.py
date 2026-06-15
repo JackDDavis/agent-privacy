@@ -19,9 +19,11 @@ def _configure_injection_url(monkeypatch):
     monkeypatch.setenv("PII_GUARD_INJECT_CHECK_URL", "http://classifier.test:8005/inject-check")
 
 
-def test_source_gate_outlook():
+def test_source_gate_email_tools():
     assert _is_untrusted_source("mcp__outlook-read-email") is True
     assert _is_untrusted_source("mcp__outlook-list-folders") is True
+    assert _is_untrusted_source("mcp__gmail-read-email") is True
+    assert _is_untrusted_source("mcp__email-list-messages") is True
 
 
 def test_source_gate_web_fetch():

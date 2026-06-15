@@ -33,7 +33,9 @@ INJECTION_BANNER: str = (
 INJECTION_SCORE_THRESHOLD: float = 0.85
 
 UNTRUSTED_TOOL_PREFIXES: tuple[str, ...] = (
-    "mcp__outlook-",
+    "mcp__outlook-",       # Outlook MCP server
+    "mcp__gmail-",         # Gmail MCP server
+    "mcp__email-",         # Generic email MCP server
 )
 
 UNTRUSTED_TOOL_EXACT: frozenset[str] = frozenset({
