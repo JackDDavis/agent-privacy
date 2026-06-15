@@ -74,7 +74,7 @@ HIGH_RISK_ENTITY_GROUPS = {"secret", "account_number"}
 NON_SENSITIVE_ENTITY_GROUPS = {"private_date"}
 
 # CRUD classification sets for pre-bash gate
-# "read" commands output data that Claude sees → must be scanned
+# "read" commands output data that the agent sees → must be scanned
 # "write"/"execute" commands don't expose pre-existing data via stdout → skip scan
 _CRUD_READ_COMMANDS = frozenset({
     "cat", "head", "tail", "grep", "rg", "ag", "awk",
@@ -931,8 +931,8 @@ def classify_crud_operation(command: str) -> str:
     For compound commands (&&, ||, ;, |), returns the most sensitive
     classification: read > unknown > execute > write.
 
-    ``sed -i`` is "write" (in-place edit, output not returned to Claude).
-    ``sed`` without ``-i`` is "read" (stream output is returned to Claude).
+    ``sed -i`` is "write" (in-place edit, output not returned to the agent).
+    ``sed`` without ``-i`` is "read" (stream output is returned to the agent).
     A bare ``bash -c`` or ``python -c`` that isn't further unwrapped is "unknown".
     """
     surfaces = expand_execution_surfaces(command)
