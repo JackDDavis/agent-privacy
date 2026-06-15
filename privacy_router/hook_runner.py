@@ -240,7 +240,31 @@ def handle_prompt(payload: dict) -> dict:
 # ---------------------------------------------------------------------------
 
 
-def handle_tool_output(payload: dict) -> dict:
+def _build_redacted_tool_output_response(redacted_output: str, *, agent: str) -> dict:
+    """Render redacted tool output using the strongest supported contract."""
+    if agent == "codex":
+        return {
+            "decision": "block",
+            "reason": (
+                "[PII GUARD] Sensitive tool output was blocked because this "
+                "runtime cannot replace the original tool result. Redacted version:\n\n"
+                + redacted_output
+            ),
+        }
+
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "PostToolUse",
+            "updatedToolOutput": redacted_output,
+            "additionalContext": (
+                "PRIVACY FILTER: Tool output contained PII and was replaced "
+                "with a redacted version before reinjection."
+            ),
+        }
+    }
+
+
+def handle_tool_output(payload: dict, *, agent: str = "claude") -> dict:
     """PostToolUse pipeline."""
     tool_name = payload.get("tool_name", "")
     tool_response = payload.get("tool_response", "")
@@ -293,16 +317,10 @@ def handle_tool_output(payload: dict) -> dict:
 
     if decision.action == HookAction.REDACT:
         audit_decision("tool_output", decision, command=tool_name)
-        return {
-            "hookSpecificOutput": {
-                "hookEventName": "PostToolUse",
-                "additionalContext": (
-                    "PRIVACY FILTER: File contained PII that has been redacted. "
-                    "Redacted version:\n\n"
-                    + (decision.redacted_output or scan.redacted)
-                ),
-            }
-        }
+        return _build_redacted_tool_output_response(
+            decision.redacted_output or scan.redacted,
+            agent=agent,
+        )
 
     if decision.action == HookAction.HANDOFF:
         request = HandoffRequest(
@@ -469,8 +487,9 @@ _READERS_WITH_PATH_OUTPUT = frozenset({
     "cat", "head", "tail", "grep", "rg", "ag", "awk", "sed",
     "less", "more", "xxd", "strings", "diff", "cut", "sort",
     "uniq", "wc", "nl", "paste", "comm", "join", "bat",
-    "base64", "od", "hexdump", "openssl", "xargs", "tar", "zip",
+    "base64", "base32", "od", "hexdump", "openssl", "xargs", "tar", "zip",
     "gzip", "bzip2", "xz", "zstd", "cp", "install", "rsync", "dd",
+    "jq", "tac", "fold", "pr",
 })
 
 _SED_VALUE_FLAGS = frozenset({"-e", "--expression", "-f", "--file"})
@@ -497,6 +516,9 @@ _MODEL_VISIBLE_TARGETS = frozenset({
     "/proc/1/fd/1",
     "/proc/1/fd/2",
 })
+_MODEL_VISIBLE_PROC_FD_RE = re.compile(
+    r"^/proc/(?:self|thread-self|[1-9]\d*|\$\$|\$[A-Za-z_][A-Za-z0-9_]*|\$\{[A-Za-z_][A-Za-z0-9_]*\})/fd/[12]$"
+)
 
 _SENSITIVE_FILE_RE = re.compile(
     r"(?:"
@@ -609,7 +631,7 @@ def _compressor_stdout_paths(tokens: list[str]) -> list[str]:
 
 def _copy_to_stdout_paths(tokens: list[str], value_flags: frozenset[str]) -> list[str]:
     args = _positional_tokens(tokens, value_flags)
-    if len(args) < 2 or args[-1] not in _MODEL_VISIBLE_TARGETS:
+    if len(args) < 2 or not _is_model_visible_target(args[-1]):
         return []
     return args[:-1]
 
@@ -622,9 +644,17 @@ def _dd_stdout_paths(tokens: list[str]) -> list[str]:
             input_path = tok.split("=", 1)[1]
         elif tok.startswith("of="):
             output_path = tok.split("=", 1)[1]
-    if input_path and (output_path is None or output_path in _MODEL_VISIBLE_TARGETS):
+    if input_path and (output_path is None or _is_model_visible_target(output_path)):
         return [input_path]
     return []
+
+
+def _is_model_visible_target(target: str) -> bool:
+    return (
+        target in _MODEL_VISIBLE_TARGETS
+        or bool(_MODEL_VISIBLE_PROC_FD_RE.match(target))
+        or target.startswith(">(")
+    )
 
 
 def _path_tokens_for_reader(cmd_name: str, tokens: list[str]) -> list[str]:
@@ -736,6 +766,59 @@ def _command_substitution_reads_sensitive_file(command: str) -> bool:
     return bool(subst_reader_re.search(command) and _SENSITIVE_FILE_RE.search(command))
 
 
+def _command_substitution_commands(command: str) -> list[str]:
+    commands: list[str] = []
+    i = 0
+    while i < len(command):
+        if command[i:i + 2] == "$(":
+            start = i + 2
+            depth = 1
+            j = start
+            in_single = False
+            in_double = False
+            while j < len(command):
+                ch = command[j]
+                if ch == "'" and not in_double:
+                    in_single = not in_single
+                elif ch == '"' and not in_single:
+                    in_double = not in_double
+                elif ch == "\\" and j + 1 < len(command):
+                    j += 1
+                elif not in_single and not in_double:
+                    if command[j:j + 2] == "$(":
+                        depth += 1
+                        j += 1
+                    elif ch == ")":
+                        depth -= 1
+                        if depth == 0:
+                            inner = command[start:j].strip()
+                            if inner:
+                                commands.append(inner)
+                            break
+                j += 1
+            i = j + 1
+            continue
+
+        if command[i] == "`":
+            start = i + 1
+            j = start
+            while j < len(command):
+                if command[j] == "\\" and j + 1 < len(command):
+                    j += 2
+                    continue
+                if command[j] == "`":
+                    inner = command[start:j].strip()
+                    if inner:
+                        commands.append(inner)
+                    break
+                j += 1
+            i = j + 1
+            continue
+
+        i += 1
+    return commands
+
+
 def _process_substitution_commands(command: str) -> list[str]:
     commands: list[str] = []
     i = 0
@@ -833,6 +916,9 @@ def _structural_risky_match(command: str) -> bool:
     from privacy_router.hook_policy import _split_compound_command, _extract_rg_pattern, _extract_rg_e_patterns
 
     for nested_command in _process_substitution_commands(command):
+        if _structural_risky_match(nested_command):
+            return True
+    for nested_command in _command_substitution_commands(command):
         if _structural_risky_match(nested_command):
             return True
 

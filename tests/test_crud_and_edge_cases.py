@@ -130,6 +130,11 @@ class CrudClassificationEdgeCases(unittest.TestCase):
             "paste file.txt",
             "comm file.txt other.txt",
             "join file.txt other.txt",
+            "jq . file.json",
+            "tac file.txt",
+            "fold file.txt",
+            "pr file.txt",
+            "base32 file.bin",
         ]
         for command in commands:
             with self.subTest(command=command):

@@ -42,21 +42,20 @@ Target structure:
     test_installed_claude_hooks.py
 ```
 
-Use the existing shared venv:
+Use the project or configured test environment:
 
 ```bash
-/home/jack/.venvs/shared-tools/bin/python
-/home/jack/.venvs/shared-tools/bin/pytest
+python -m pytest
 ```
 
-The shared venv already has `pytest` and `requests`.
+The environment should provide `pytest` and `requests`.
 
 ## Current State To Correct
 
 - `.copilot/hooks/_filter_client.py` is currently acting as the shared library.
 - Codex hooks import shared logic from `.copilot/hooks`, which is misleading.
 - `.copilot/hooks` should be a Copilot runtime adapter directory, not the owner of shared PII logic.
-- `/home/jack/privacy-filter` currently does not contain the old repo implementation or docs; the live hook logic is in `.codex` and `.copilot`.
+- The repo contains the shared package and adapter tests; live hook logic should stay thin and delegate to shared code.
 - The current plan must distinguish safe operational reads from data reads so config, hook, and skill inspection is not interrupted unnecessarily.
 - Migration path for `_filter_client.py`: move content into `pii_guard/client.py`, leave a thin re-export shim in `.copilot/hooks/_filter_client.py` until all adapters are updated, then delete the shim.
 
@@ -64,7 +63,7 @@ The shared venv already has `pytest` and `requests`.
 
 Create shared package modules:
 
-- `pii_guard.client`: remote filter client for `http://192.168.136.228:8005`
+- `pii_guard.client`: configurable filter client for the local/LAN filter endpoint
 - `pii_guard.classifier`: merge model spans plus deterministic patterns into `High | Medium | Low | None`; include session resume command detection so operational resume prompts bypass prompt scanning
 - `pii_guard.locations`: classify trusted operational roots, sensitive roots, and content-bearing project paths
 - `pii_guard.redaction`: safe redaction and fallback redaction helpers
@@ -264,15 +263,16 @@ Installed hook tests:
 
 Live smoke tests:
 
-- `http://192.168.136.228:8005/health` returns `status: ok`
-- installed Codex hooks execute successfully from `/home/jack`
-- Copilot tests run through `/home/jack/.venvs/shared-tools/bin/pytest`
+- configured filter endpoint returns `status: ok`; tests should use `PII_GUARD_FILTER_URL` when the default localhost endpoint is not appropriate
+- installed Codex hooks execute successfully from the current user's home directory
+- Copilot tests run through the project or configured test environment, not a hardcoded workstation venv
 - optional integration tests hit the real filter endpoint and are clearly marked
+- live post-tool contract probes cover Claude `updatedToolOutput`, Copilot `modifiedResult`, and Codex block-with-redacted-feedback
 
 ## Assumptions
 
-- Shared code belongs in `/home/jack/agent-tools/pii-guard`. No shared logic goes into any agent-specific directory (`~/.codex/`, `~/.copilot/`, `~/.claude/`).
-- Shared tests use `/home/jack/.venvs/shared-tools`.
-- The remote filter endpoint remains `http://192.168.136.228:8005`.
+- Shared code belongs in the reusable `agent-tools/pii-guard` package. No shared logic goes into any agent-specific directory (`~/.codex/`, `~/.copilot/`, `~/.claude/`).
+- Shared tests use the project or configured test environment.
+- The filter endpoint is configurable; do not hardcode workstation-specific LAN addresses in reusable tests or shared code.
 - `.copilot/hooks` remains a runtime adapter directory only.
 - This plan is for PII guard hardening. The full handoff router is a separate effort; the `model_transform` vs `handoff_to_openclaw` split is the only handoff work in scope here.

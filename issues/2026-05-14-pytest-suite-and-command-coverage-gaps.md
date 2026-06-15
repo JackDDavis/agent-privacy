@@ -31,9 +31,21 @@ False-positive controls remain covered for template/public files such as `.env.e
 
 Write-to-file forms that do not emit content to stdout remain allowed, including `gzip .env`, `cp .env backup.env`, `install -m 600 .env backup.env`, `rsync .env backup.env`, and `dd if=.env of=backup.env`.
 
+### 2026-06-11 root-policy adversarial pass
+
+Found and fixed copy-to-visible-output gaps: `/proc/<pid>/fd/1` and `/proc/<pid>/fd/2` aliases plus output process-substitution targets were not modeled as model-visible destinations for `cp`, `install`, `rsync`, or `dd`, so commands such as `cp .env /proc/123/fd/1` and `cp .env >(cat)` could bypass the structural pre-bash intercept. Shared root logic now treats `/proc/self`, `/proc/thread-self`, numeric pids, `$$`, and shell variable pid forms targeting fd 1 or fd 2 as visible outputs, and treats `>(...)` destinations as visible execution surfaces. False-positive controls for fd 3, fd 10, and regular file copies remain allowed.
+
+Validated exact bypass/control commands through installed Codex, Copilot CLI, and Claude Code pre-bash hooks. Focused root tests and the full root suite pass: **831 passed, 4 xfailed, 203 subtests passed**.
+
 `sed -i ... .env` remains allowed in pre-bash because the current CRUD model classifies in-place sed edits as writes; any sensitive output from the command is handled post-tool.
 
 Search globs/includes that target sensitive file names are intentionally blocked because they select sensitive files for reading even when the search root is a non-sensitive directory. Non-sensitive filters such as `--glob '*.py'` and `--include '*.py'` remain allowed.
+
+### 2026-06-11 timeout/failure semantics eval
+
+Reviewed installed hook config templates for Claude, Codex, and Copilot and added reusable dummy-data regression coverage for filter-unavailable, parser failure/invalid JSON, empty post-tool output, deterministic high-risk output when the NLP filter is unavailable, and explicit timeout budgets. Updated misleading fail-open assertions to match current fail-closed prompt behavior and adapter delegation through shared pre-bash runners.
+
+Validated focused installed-hook tests, the full `agent-tools/pii-guard` suite, root `privacy_router` tests, and `.copilot/hooks` tests. No real secrets were read; dummy payloads use synthetic values such as `dummy.env`, `dummy-secret-value`, and `person@example.test`.
 
 ### Test Suite Issue (fixed)
 The `torch` import error was caused by service tests that previously mocked `privacy_router.main` (which imports torch). These tests have been refactored to use `tests/privacy_service_client.py` — an HTTP client that calls the configured inference service through `PRIVACY_FILTER_HOST`. The service auto-skips tests if the server is unreachable.

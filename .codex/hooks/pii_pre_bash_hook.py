@@ -8,7 +8,6 @@ remote inference server.
 import json
 import os
 import sys
-import traceback
 from pathlib import Path
 
 HOME_DIR = Path.home()
@@ -39,11 +38,10 @@ def main() -> int:
             raise RuntimeError(f"privacy_router unavailable: {_IMPORT_ERROR!r}; executable={sys.executable}")
         result = handle_pre_bash(payload)
     except Exception:
-        try:
-            Path("/tmp/pii-pre-bash-hook-error.log").write_text(traceback.format_exc(), encoding="utf-8")
-        except Exception:
-            pass
-        return 0
+        result = {
+            "decision": "block",
+            "reason": "[PII GUARD] Internal error -- blocked for safety.",
+        }
 
     if result:
         print(json.dumps(result))

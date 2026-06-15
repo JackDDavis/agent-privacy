@@ -2,7 +2,7 @@
 """Claude UserPromptSubmit hook — thin adapter delegating to pii_guard.
 
 Supports allow-prefix bypass (1:) and session resume bypass.
-Fail-open: if /filter is unreachable, the prompt continues normally.
+Fail-closed: if /filter is unreachable, non-empty prompts are blocked.
 """
 import json
 import sys
@@ -37,7 +37,10 @@ AGENT = "claude"
 
 def main() -> int:
     t0 = time.perf_counter()
-    payload = json.load(sys.stdin)
+    try:
+        payload = json.load(sys.stdin)
+    except (json.JSONDecodeError, ValueError):
+        return 0
     prompt = payload.get("prompt", "") or ""
     decision_id = begin_turn()
 

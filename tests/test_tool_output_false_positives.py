@@ -173,8 +173,7 @@ class ToolOutputFalsePositiveTests(unittest.TestCase):
         # Should have hookSpecificOutput (redacted), not continue: false (blocked)
         self.assertIn("hookSpecificOutput", result)
         self.assertNotIn("continue", result)
-        ctx = result["hookSpecificOutput"]["additionalContext"]
-        self.assertIn("[PRIVATE_EMAIL]", ctx)
+        self.assertEqual(result["hookSpecificOutput"]["updatedToolOutput"], "Email [PRIVATE_EMAIL]")
 
     @patch("privacy_router.hook_runner.scan_text", return_value=_low_risk_scan())
     def test_head_output_with_email_redacted_not_blocked(self, _scan, _audit):

@@ -146,8 +146,13 @@ class SensitiveReadCommandSetTests(unittest.TestCase):
             "strings private.key",
             "xxd private.key",
             "base64 .env",
+            "base32 .env",
             "od -c .env",
             "hexdump -C private.key",
+            "jq . .env",
+            "tac .env",
+            "fold .env",
+            "pr .env",
             "openssl rsa -in private.key -text -noout",
             "xargs -a .env cat",
             "xargs --arg-file=.env cat",
@@ -168,6 +173,17 @@ class SensitiveReadCommandSetTests(unittest.TestCase):
             "dd if=.env of=/dev/fd/1 bs=1 count=20",
             "cp .env /proc/self/fd/2",
             "dd if=.env of=/dev/stderr bs=1 count=20",
+            "cp .env /proc/123/fd/1",
+            "cp .env /proc/$$/fd/1",
+            "cp .env /proc/${PPID}/fd/1",
+            "install -m 600 .env /proc/thread-self/fd/2",
+            "rsync .env /proc/$PPID/fd/2",
+            "dd if=.env of=/proc/123/fd/2 bs=1 count=20",
+            "cp .env >(cat)",
+            "install -m 600 .env >(cat)",
+            "rsync .env >(cat)",
+            "dd if=.env of=>(cat) bs=1 count=20",
+            "cp .env >(base64)",
             "head cert.pem",
             "tail app.secret",
         ]
@@ -184,7 +200,12 @@ class SensitiveReadCommandSetTests(unittest.TestCase):
             "rg . .env.dist",
             "xxd ~/.ssh/id_rsa.pub",
             "base64 .env.example",
+            "base32 .env.example",
             "hexdump -C ~/.ssh/id_rsa.pub",
+            "jq . .env.example",
+            "tac .env.example",
+            "fold .env.example",
+            "pr .env.example",
             "openssl version",
             "tar -cf archive.tar .env",
             "zip archive.zip .env",
@@ -193,6 +214,9 @@ class SensitiveReadCommandSetTests(unittest.TestCase):
             "install -m 600 .env backup.env",
             "rsync .env backup.env",
             "dd if=.env of=backup.env bs=1 count=20",
+            "cp .env /proc/123/fd/3",
+            "cp .env /proc/123/fd/10",
+            "dd if=.env of=/proc/123/fd/3 bs=1 count=20",
             "command -v head",
             "taskset -p 0 1234",
             "numactl --show",
@@ -240,6 +264,8 @@ class SensitiveReadCommandSetTests(unittest.TestCase):
         self.assertTrue(_structural_risky_match("echo $(head .env)"))
         self.assertTrue(_structural_risky_match("printf '%s' `strings private.key`"))
         self.assertTrue(_structural_risky_match("echo $(base64 .env)"))
+        self.assertTrue(_structural_risky_match("printf '%s' \"$(jq . .env)\""))
+        self.assertTrue(_structural_risky_match("echo `tac .env`"))
         self.assertTrue(_structural_risky_match("echo $(tar -cf - .env)"))
         self.assertTrue(_structural_risky_match("echo $(gzip -c .env)"))
 

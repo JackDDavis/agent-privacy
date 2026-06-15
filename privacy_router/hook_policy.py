@@ -81,9 +81,9 @@ _CRUD_READ_COMMANDS = frozenset({
     "jq", "less", "more", "xxd", "strings", "file",
     "wc", "nl", "paste", "comm", "join",
     "diff", "cut", "sort", "uniq", "curl", "wget",
-    "base64", "od", "hexdump", "openssl", "xargs", "tar", "zip",
+    "base64", "base32", "od", "hexdump", "openssl", "xargs", "tar", "zip",
     "gzip", "bzip2", "xz", "zstd", "dd",
-    "bat", "fd",
+    "bat", "fd", "tac", "fold", "pr",
     "env", "printenv",
 })
 _CRUD_WRITE_COMMANDS = frozenset({

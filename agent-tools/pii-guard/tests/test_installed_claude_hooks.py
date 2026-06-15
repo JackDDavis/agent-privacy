@@ -152,10 +152,12 @@ class TestClaudePromptHook:
         assert resp["decision"] == "block"
 
     @pytest.mark.unit
-    def test_filter_unavailable_failopen(self, capsys):
+    def test_filter_unavailable_fail_closed(self, capsys):
         mock_ft = MagicMock(return_value=None)
         resp, code = _run_hook(prompt_hook, {"prompt": "hello"}, capsys, filter_mock=mock_ft)
-        assert resp is None
+        assert resp is not None
+        assert resp["decision"] == "block"
+        assert "filter unavailable" in resp["reason"]
 
     @pytest.mark.unit
     def test_ssn_deterministic(self, capsys):
@@ -167,17 +169,22 @@ class TestClaudePromptHook:
 class TestClaudePreBashHook:
     @pytest.mark.unit
     def test_clean_command_passes(self, capsys):
-        mock_ft = MagicMock(return_value={"spans": []})
-        resp, code = _run_hook(pre_bash_hook, {"tool_input": {"command": "ls"}}, capsys, filter_mock=mock_ft)
+        resp, code = _run_hook(pre_bash_hook, {"tool_input": {"command": "ls"}}, capsys)
         assert resp is None
 
     @pytest.mark.unit
-    def test_secret_blocks(self, capsys):
-        data = {"spans": [{"entity_group": "secret", "score": 0.9, "word": "key"}]}
-        mock_ft = MagicMock(return_value=data)
-        resp, code = _run_hook(pre_bash_hook, {"tool_input": {"command": "echo key"}}, capsys, filter_mock=mock_ft)
+    def test_sensitive_dummy_file_read_blocks_without_filter(self, capsys):
+        resp, code = _run_hook(pre_bash_hook, {"tool_input": {"command": "cat dummy.env"}}, capsys)
         assert resp is not None
-        assert resp["continue"] is False
+        assert resp["decision"] == "block"
+
+    @pytest.mark.unit
+    def test_hook_runner_failure_blocks(self, capsys):
+        with patch.object(pre_bash_hook, "handle_pre_bash", side_effect=RuntimeError("boom")):
+            resp, code = _run_hook(pre_bash_hook, {"tool_input": {"command": "cat dummy.txt"}}, capsys)
+        assert resp is not None
+        assert resp["decision"] == "block"
+        assert "Internal error" in resp["reason"]
 
 
 class TestClaudePostBashHook:
@@ -192,6 +199,16 @@ class TestClaudePostBashHook:
         assert resp is None
 
     @pytest.mark.unit
+    def test_empty_output_passes_without_filter_call(self, capsys):
+        mock_ft = MagicMock()
+        resp, code = _run_hook(post_bash_hook, {
+            "tool_name": "Bash",
+            "tool_response": {"output": ""},
+        }, capsys, filter_mock=mock_ft)
+        mock_ft.assert_not_called()
+        assert resp is None
+
+    @pytest.mark.unit
     def test_pii_redacted_real_secrets(self, capsys):
         data = {"changed": True, "redacted": "[SECRET]", "spans": [{"entity_group": "secret", "score": 0.9, "word": "sk-key"}]}
         mock_ft = MagicMock(return_value=data)
@@ -200,7 +217,56 @@ class TestClaudePostBashHook:
             "tool_response": {"output": "sk-key"},
         }, capsys, filter_mock=mock_ft)
         assert resp is not None
-        assert "[SECRET]" in resp["stopReason"] or "redacted" in resp["stopReason"].lower()
+        assert resp["hookSpecificOutput"]["hookEventName"] == "PostToolUse"
+        assert resp["hookSpecificOutput"]["updatedToolOutput"] == "[SECRET]"
+        assert "sk-key" not in resp["hookSpecificOutput"]["additionalContext"]
+
+    @pytest.mark.unit
+    def test_live_probe_dummy_secret_uses_updated_tool_output(self, capsys):
+        output = 'password = "dummy-secret-value"'
+        mock_ft = MagicMock(return_value={"spans": [], "changed": False})
+        resp, code = _run_hook(post_bash_hook, {
+            "tool_name": "Bash",
+            "tool_response": {"output": output},
+        }, capsys, filter_mock=mock_ft)
+        assert resp is not None
+        hook_output = resp["hookSpecificOutput"]
+        assert hook_output["hookEventName"] == "PostToolUse"
+        assert hook_output["updatedToolOutput"] == "[REDACTED CREDENTIAL: KeywordDetector]"
+        assert "dummy-secret-value" not in json.dumps(resp)
+        assert "stopReason" not in resp
+
+    @pytest.mark.unit
+    def test_live_probe_private_email_redacted_with_updated_tool_output(self, capsys):
+        data = {
+            "changed": True,
+            "redacted": "contact [PRIVATE_EMAIL]",
+            "spans": [{"entity_group": "private_email", "score": 0.9, "word": "person@example.test"}],
+        }
+        mock_ft = MagicMock(return_value=data)
+        resp, code = _run_hook(post_bash_hook, {
+            "toolName": "Bash",
+            "tool_response": {"output": "contact person@example.test"},
+        }, capsys, filter_mock=mock_ft)
+        assert resp is not None
+        assert resp["hookSpecificOutput"]["updatedToolOutput"] == "contact [PRIVATE_EMAIL]"
+        assert "person@example.test" not in json.dumps(resp)
+        assert "stopReason" not in resp
+
+    @pytest.mark.unit
+    def test_live_probe_truncation_note_added_to_updated_tool_output(self, capsys):
+        output = "x" * (post_bash_hook.MAX_SCAN_BYTES + 1)
+        data = {
+            "changed": True,
+            "redacted": "[SECRET]",
+            "spans": [{"entity_group": "secret", "score": 0.9, "word": "dummy"}],
+        }
+        mock_ft = MagicMock(return_value=data)
+        resp, code = _run_hook(post_bash_hook, {
+            "tool_name": "Bash",
+            "tool_response": {"output": output},
+        }, capsys, filter_mock=mock_ft)
+        assert "truncated content beyond 50KB was not scanned" in resp["hookSpecificOutput"]["updatedToolOutput"]
 
     @pytest.mark.unit
     def test_edit_tool_not_scanned(self, capsys):
@@ -295,7 +361,7 @@ class TestClaudePostBashHook:
             "tool_response": {
                 "output": (
                     f"Copied plan template to {_HOME}/specs/003-pii-guard-detectors/plan.md\n"
-                    f'{"FEATURE_SPEC": f"{_HOME}/specs/003-pii-guard-detectors/spec.md"}'
+                    + json.dumps({"FEATURE_SPEC": f"{_HOME}/specs/003-pii-guard-detectors/spec.md"})
                 )
             },
         }, capsys, filter_mock=mock_ft)
@@ -357,8 +423,8 @@ class TestClaudePostBashHook:
         assert resp["continue"] is False
 
     @pytest.mark.unit
-    def test_stop_reason_is_truncated(self, capsys):
-        """stopReason must not echo the full output — stays under 600 chars."""
+    def test_sensitive_output_uses_replacement_not_stop_reason(self, capsys):
+        """Sensitive output should be replaced, not echoed through stopReason."""
         large_output = "line with account number 634922034\n" * 30
         redacted = large_output.replace("634922034", "[ACCOUNT_REDACTED]")
         data = {
@@ -375,9 +441,8 @@ class TestClaudePostBashHook:
             "tool_response": {"output": large_output},
         }, capsys, filter_mock=mock_ft)
         assert resp is not None
-        assert resp["continue"] is False
-        stop_reason = resp.get("stopReason", "")
-        assert len(stop_reason) < 600, (
-            f"stopReason is {len(stop_reason)} chars — should be truncated. "
-            f"First 200: {stop_reason[:200]!r}"
-        )
+        output = resp["hookSpecificOutput"]["updatedToolOutput"]
+        assert "[ACCOUNT_REDACTED]" in output
+        assert "634922034" not in output
+        assert "stopReason" not in resp
+        assert "634922034" not in resp["hookSpecificOutput"]["additionalContext"]

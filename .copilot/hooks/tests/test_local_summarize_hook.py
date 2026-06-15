@@ -32,7 +32,7 @@ sys.path.insert(0, str(HOOKS_DIR))
 import local_summarize_hook as hook  # noqa: E402
 
 HOOK_SCRIPT = HOOKS_DIR / "local_summarize_hook.py"
-HOOK_PYTHON = str(Path(__file__).resolve().parent.parent.parent / ".venv" / "bin" / "python")
+HOOK_PYTHON = str(Path(__file__).resolve().parents[3] / ".venv" / "bin" / "python")
 
 # ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -448,8 +448,8 @@ class TestPiiPreHookSkip:
         assert stdout == ""
 
     def test_normal_command_calls_filter(self, capsys):
-        """Non-summarize command calls the /filter endpoint."""
-        with patch("pii_pre_bash_hook.filter_text", return_value={"changed": False, "spans": []}) as mock_fn:
+        """Non-summarize command delegates to the shared pre-bash runner."""
+        with patch("pii_pre_bash_hook.handle_pre_bash", return_value={}) as mock_fn:
             stdout, code = self._run_main("cat README.md", capsys)
         assert code == 0
         mock_fn.assert_called_once()

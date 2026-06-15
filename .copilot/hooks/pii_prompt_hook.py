@@ -2,7 +2,7 @@
 """Copilot CLI userPromptSubmitted hook — thin adapter delegating to pii_guard.
 
 OVERRIDE: prefix prompt with "1:" to skip the PII check entirely.
-Fail-open: errors are swallowed so the hook never interferes.
+Fail-closed when /filter is unavailable; unexpected adapter errors still fail open.
 """
 import json
 import sys

@@ -56,7 +56,11 @@ _WRITE_OR_NETWORK_RE = re.compile(
 def _extract_output(payload: dict) -> str:
     result = payload.get("tool_response") or {}
     if isinstance(result, dict):
-        return result.get("output") or result.get("stdout") or json.dumps(result)
+        for key in ("output", "stdout"):
+            if key in result:
+                value = result.get(key)
+                return value if isinstance(value, str) else json.dumps(value)
+        return json.dumps(result)
     return str(result)
 
 
@@ -149,10 +153,13 @@ def main() -> int:
     # ── Secret redaction on the output ──────────────────────────────────────
     redacted_output, sec_scanners = redact_secrets_in_output(output, command=command)
     if sec_scanners:
-        reason = "[PII GUARD: credential redacted from tool output]"
+        reason = "PII GUARD: credential-like content was replaced before reinjection."
         print(json.dumps({
-            "continue": False,
-            "stopReason": reason + "\n\n" + redacted_output,
+            "hookSpecificOutput": {
+                "hookEventName": "PostToolUse",
+                "updatedToolOutput": redacted_output,
+                "additionalContext": reason,
+            }
         }))
         emit_audit(decision_id=decision_id, agent=AGENT, hook_event="post_bash",
                    content=output, t0=t0, tool_name=tool_name,
@@ -186,26 +193,29 @@ def main() -> int:
                    reason="filter unavailable", degraded=True)
         return 0
 
-    if data.get("changed") and has_real_secrets(data):
+    if data.get("changed"):
         redacted = data.get("redacted", output)
         suffix = "\n\n[PII GUARD: truncated content beyond 50KB was not scanned]" \
             if len(output) > MAX_SCAN_BYTES else ""
-        # Summarise what was detected; do not echo the full output.
+        # Replace what Claude sees; additionalContext is advisory only.
         entity_types = sorted({
             s.get("entity_group", "?")
             for s in data.get("spans", [])
             if s.get("entity_group")
         })
         entity_summary = f"Detected: {', '.join(entity_types)}" if entity_types else ""
-        preview_limit = 300
-        preview = redacted[:preview_limit]
-        if len(redacted) > preview_limit:
-            preview += f"\n... [{len(redacted) - preview_limit} chars not shown]"
-        stop_msg = "[PII GUARD: sensitive content redacted]"
+        context_msg = "PII GUARD: sensitive tool output was replaced before reinjection."
         if entity_summary:
-            stop_msg += f"\n{entity_summary}"
-        stop_msg += "\n\nRedacted preview:\n" + preview + suffix
-        print(json.dumps({"continue": False, "stopReason": stop_msg}))
+            context_msg += f" {entity_summary}."
+        if suffix:
+            context_msg += suffix
+        print(json.dumps({
+            "hookSpecificOutput": {
+                "hookEventName": "PostToolUse",
+                "updatedToolOutput": redacted + suffix,
+                "additionalContext": context_msg,
+            }
+        }))
         emit_audit(decision_id=decision_id, agent=AGENT, hook_event="post_bash",
                    content=output, t0=t0, tool_name=tool_name,
                    risk_level="High", action="redact",

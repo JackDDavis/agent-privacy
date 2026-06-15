@@ -120,7 +120,7 @@ flowchart TD
     C -->|No| E[Scan output locally]
     E --> F{Policy result}
     F -->|Allow| G[Continue]
-    F -->|Redact| H[Return redacted output]
+    F -->|Redact| H[Replace or block with redacted output]
     F -->|Handoff| I[Route through privacy_router/handoff_router.py]
     F -->|Block| J[Stop or degrade based on category]
 ```
@@ -139,6 +139,10 @@ Typical behavior:
 - verification output usually prefers redaction
 - trusted bounded reads are treated differently from untrusted reads
 - high-risk or secret-oriented cases can route to a private backend
+- Claude Code receives redacted output through `updatedToolOutput`
+- Copilot CLI receives redacted output through `modifiedResult.textResultForLlm`
+- Codex blocks with redacted feedback because replacement is not treated as a reliable live control
+- `additionalContext` is advisory only and must not be treated as replacement
 
 ## Pre-bash flow
 
@@ -156,6 +160,8 @@ flowchart TD
 3. Structurally risky commands can be blocked or routed before execution.
 
 This protects against risky command patterns even before the normal output-routing layer would run.
+
+The structural check models more than obvious `cat .env` style reads. It also treats sensitive reads as model-visible when the command copies content to stdout/stderr aliases such as `/dev/stdout`, `/dev/fd/1`, `/proc/<pid>/fd/1`, `/proc/<pid>/fd/2`, or process-substitution destinations such as `>(cat)`.
 
 ## Handoff flow
 

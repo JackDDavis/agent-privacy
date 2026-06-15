@@ -8,7 +8,7 @@ Intercepts prompts, command strings, and tool output to detect and block or reda
 
 ## How it works
 
-A remote filter service (`http://192.168.136.228:8005/filter`) provides NLP-based PII detection. The hooks add deterministic regex patterns on top as a fallback — so obvious PII (SSNs, private keys, credential URLs) is caught even when the model service is unavailable.
+The local/LAN filter service configured for the workstation provides NLP-based PII detection. The hooks add deterministic regex patterns on top as a fallback — so obvious PII (SSNs, private keys, credential URLs) is caught even when the model service is unavailable. Tests and live probes should use `PII_GUARD_FILTER_URL` when they need to target a non-default filter endpoint.
 
 In-process `detect-secrets` runs on the workstation to catch cloud-provider credentials (AWS, GitHub, OpenAI, Slack, JWT, private keys, …) **before** any content reaches the LAN filter or the frontier model. An audit log records every screening decision; an injection-detection client banners content from untrusted external sources (Outlook email, web fetch, GitHub issue/PR bodies).
 
@@ -31,6 +31,16 @@ In-process `detect-secrets` runs on the workstation to catch cloud-provider cred
 | Audit logging | ✅ | ✅ | ✅ (every hook invocation) |
 
 Copilot has an additional `pii_pre_tool_hook.py` that enforces a prompt-level PII finding into the next tool call. When the prompt hook blocks on PII it writes a flag to a temp file; the pre-tool hook reads and consumes that flag to deny the tool call — preventing the agent from proceeding in the same turn even if the user dismisses the prompt warning.
+
+**Post-tool replacement contracts** differ by harness:
+
+| Agent | Redacted post-tool result contract | Current posture |
+|-------|------------------------------------|-----------------|
+| Claude Code | `hookSpecificOutput.updatedToolOutput` | Replace model-facing output |
+| Copilot CLI | `modifiedResult.textResultForLlm` | Replace model-facing output |
+| Codex | `decision: "block"` with redacted feedback | Block rather than imply unsupported replacement |
+
+`additionalContext` is treated as advisory only. It can explain what happened, but it is not used as a substitute for replacing the original tool result.
 
 ---
 
@@ -69,6 +79,8 @@ agent-tools/pii-guard/
 ```
 
 **CRUD-aware gating**: the guard only scans ingress surfaces (prompt text, command strings, file reads, command output). Normal generation output is never scanned.
+
+**Model-visible output modeling**: pre-bash checks block sensitive reads that are copied to stdout/stderr through aliases such as `/dev/stdout`, `/dev/fd/1`, `/proc/<pid>/fd/1`, `/proc/<pid>/fd/2`, and process-substitution destinations like `>(cat)`.
 
 **Safe locations**: reads of trusted operational paths (hook scripts, skill files, agent config) are exempt from routine scanning. Secret files (`.env`, `*.pem`, `*.key`, etc.) under those paths are still scanned.
 
@@ -119,7 +131,7 @@ Entropy-only detectors (`Base64HighEntropyString`, `HexHighEntropyString`) are s
 
 ## Injection detection (`pii_guard.injection`)
 
-External, untrusted data sources are screened by a remote classifier at `http://192.168.136.228:8005/inject-check`. Local content (workstation files, metadata commands, `Bash` output that isn't a `gh issue|pr view`) is **not** scanned — no remote call, no audit overhead.
+External, untrusted data sources are screened by the configured injection classifier. Local content (workstation files, metadata commands, `Bash` output that isn't a `gh issue|pr view`) is **not** scanned — no remote call, no audit overhead.
 
 **Untrusted sources** (source gate):
 - `mcp__outlook-*` tools (email)
@@ -170,7 +182,7 @@ python -m pytest agent-tools/pii-guard/tests/ -m integration -v
 
 ## Current status
 
-**Branch `004-pii-guard-detectors`** — feature complete on the client side; pending jdNorth-side deployment of `/inject-check` endpoint.
+The current implementation includes shared detector logic, thin installed adapters, post-tool replacement contracts, live hook probes, and adversarial shell-output regressions.
 
 | Spec component | Status |
 |----------------|--------|
@@ -179,11 +191,12 @@ python -m pytest agent-tools/pii-guard/tests/ -m integration -v
 | [tasks.md](specs/003-pii-guard-detectors/tasks.md) | ✅ 35 tasks defined |
 | `pii_guard.audit` + JSONL log + CLI (US1) | ✅ Implemented + tested |
 | `pii_guard.secrets` + hook wiring (US2) | ✅ Implemented + tested |
-| `pii_guard.injection` client + post-bash banner (US3) | ✅ Client implemented; jdNorth endpoint pending |
-| `/inject-check` endpoint on `192.168.136.228:8005` | ⬜ Out of scope for this branch |
+| `pii_guard.injection` client + post-bash banner (US3) | ✅ Client implemented; endpoint configurable |
+| Live post-tool contract probes | ✅ Claude `updatedToolOutput`, Copilot `modifiedResult`, Codex block feedback |
+| Adversarial command-output regressions | ✅ `/proc/<pid>/fd/1|2` and process substitution covered |
 | LiteLLM routing spike (US4) | ⬜ Separate workstream |
 
-**Test status**: 192/192 pass — 58 hook regression tests plus all new audit/secrets/injection/CLI tests.
+**Latest validation**: root suite `831 passed, 4 xfailed`; pii_guard suite `271 passed, 9 skipped`; Copilot hook suite `55 passed`.
 
 **Verified measurable outcomes**:
 - **SC-001 latency** — prompt hook p50 ≈ 77 ms, p95 ≈ 80 ms (well within 100 ms / 200 ms budgets) with all new detectors active.

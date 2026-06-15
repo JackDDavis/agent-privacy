@@ -114,11 +114,14 @@ def test_passthrough_empty_prompt(capsys):
 
 @pytest.mark.unit
 def test_passthrough_filter_unreachable(capsys):
-    """If /filter is down, the prompt passes through (fail-open)."""
+    """If /filter is down, the prompt fails closed with no raw prompt echo."""
     with patch("pii_prompt_hook.filter_text", return_value=None):
         output, code = run_prompt_hook(make_payload("415-743-9897 is the number"), capsys)
     assert code == 0
-    assert output is None
+    assert output is not None
+    assert output["handled"] is True
+    assert "filter unavailable" in output["responseContent"]
+    assert "415-743-9897" not in output["responseContent"]
 
 
 @pytest.mark.unit

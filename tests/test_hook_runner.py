@@ -289,9 +289,10 @@ class TestHandleToolOutput(unittest.TestCase):
             "tool_response": "Email john@example.com",
         })
         self.assertIn("hookSpecificOutput", result)
-        ctx = result["hookSpecificOutput"]["additionalContext"]
-        self.assertIn("PRIVACY FILTER", ctx)
-        self.assertIn("[PRIVATE_EMAIL]", ctx)
+        output = result["hookSpecificOutput"]["updatedToolOutput"]
+        self.assertEqual(output, "Email [PRIVATE_EMAIL]")
+        self.assertIn("additionalContext", result["hookSpecificOutput"])
+        self.assertNotIn("john@example.com", result["hookSpecificOutput"]["additionalContext"])
 
     @patch("privacy_router.hook_runner.scan_text", return_value=_low_risk_scan())
     def test_native_read_low_risk_output_redacted(self, _scan, _audit):
@@ -301,9 +302,18 @@ class TestHandleToolOutput(unittest.TestCase):
             "tool_response": "Email john@example.com",
         })
         self.assertIn("hookSpecificOutput", result)
-        ctx = result["hookSpecificOutput"]["additionalContext"]
-        self.assertIn("PRIVACY FILTER", ctx)
-        self.assertIn("[PRIVATE_EMAIL]", ctx)
+        self.assertEqual(result["hookSpecificOutput"]["updatedToolOutput"], "Email [PRIVATE_EMAIL]")
+
+    @patch("privacy_router.hook_runner.scan_text", return_value=_low_risk_scan())
+    def test_codex_redacted_tool_output_blocks_with_safe_feedback(self, _scan, _audit):
+        result = handle_tool_output({
+            "tool_name": "Bash",
+            "tool_input": {"command": "cat contacts.txt"},
+            "tool_response": "Email john@example.com",
+        }, agent="codex")
+        self.assertEqual(result["decision"], "block")
+        self.assertIn("[PRIVATE_EMAIL]", result["reason"])
+        self.assertNotIn("john@example.com", result["reason"])
 
     @patch("privacy_router.hook_runner.scan_text", return_value=_low_risk_scan())
     def test_native_read_trusted_path_allowed(self, _scan, _audit):

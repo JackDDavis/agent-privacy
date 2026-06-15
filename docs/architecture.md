@@ -115,6 +115,10 @@ Important behavior:
 - a short-lived pending prompt is remembered so a bare `allow`, `redact`, or `handoff` can apply to the previously blocked prompt
 - successful handoff returns a `[LOCAL AGENT RESULT]` payload
 - audit records include `handoff_route` before backend execution
+- post-tool redaction uses true replacement where the harness supports it:
+  - Claude Code: `hookSpecificOutput.updatedToolOutput`
+  - Copilot CLI: `modifiedResult.textResultForLlm`
+  - Codex: block with redacted feedback rather than claiming unsupported replacement
 
 ## Layer 5: Host integration
 
@@ -127,6 +131,7 @@ Responsibilities:
 - connect host hook events to `privacy_router.hook_runner`
 - keep shell glue thin
 - avoid duplicating policy logic in wrappers
+- preserve per-harness response contracts instead of treating all hook outputs as interchangeable
 
 ## Component responsibilities
 

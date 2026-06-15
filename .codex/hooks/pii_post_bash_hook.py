@@ -45,7 +45,11 @@ AGENT = "codex"
 def _extract_output(payload: dict) -> str:
     result = payload.get("tool_response") or {}
     if isinstance(result, dict):
-        return result.get("output") or result.get("stdout") or json.dumps(result)
+        for key in ("output", "stdout"):
+            if key in result:
+                value = result.get(key)
+                return value if isinstance(value, str) else json.dumps(value)
+        return json.dumps(result)
     return str(result)
 
 

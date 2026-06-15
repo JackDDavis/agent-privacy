@@ -6,7 +6,7 @@ Tiers:
   MEDIUM (block + options):      private_phone, private_email, private_address
   LOW    (additionalContext):    private_person — non-blocking choice
 
-Fail-open: if /filter is unreachable, the prompt continues normally.
+Fail-closed: if /filter is unreachable, non-empty prompts are blocked.
 """
 import json
 import os

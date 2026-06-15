@@ -156,10 +156,12 @@ class TestCodexPromptHook:
         assert resp["decision"] == "block"
 
     @pytest.mark.unit
-    def test_filter_unavailable_failopen(self, capsys):
+    def test_filter_unavailable_fail_closed(self, capsys):
         mock_ft = MagicMock(return_value=None)
         resp, code = _run_hook(prompt_hook, {"prompt": "hello"}, capsys, filter_mock=mock_ft)
-        assert resp is None  # fail-open for prompt
+        assert resp is not None
+        assert resp["decision"] == "block"
+        assert "filter unavailable" in resp["reason"]
 
     @pytest.mark.unit
     def test_ssn_deterministic(self, capsys):
@@ -183,6 +185,14 @@ class TestCodexPreBashHook:
         assert resp["decision"] == "block"
 
     @pytest.mark.unit
+    def test_hook_runner_failure_blocks(self, capsys):
+        with patch.object(pre_bash_hook, "handle_pre_bash", side_effect=RuntimeError("boom")):
+            resp, code = _run_hook(pre_bash_hook, {"tool_input": {"command": "cat dummy.txt"}}, capsys)
+        assert resp is not None
+        assert resp["decision"] == "block"
+        assert "Internal error" in resp["reason"]
+
+    @pytest.mark.unit
     def test_trusted_operational_read_passes(self, capsys):
         resp, code = _run_hook(pre_bash_hook, {
             "tool_input": {
@@ -200,6 +210,13 @@ class TestCodexPostBashHook:
         assert resp is None
 
     @pytest.mark.unit
+    def test_empty_output_passes_without_filter_call(self, capsys):
+        mock_ft = MagicMock()
+        resp, code = _run_hook(post_bash_hook, {"tool_response": {"output": ""}}, capsys, filter_mock=mock_ft)
+        mock_ft.assert_not_called()
+        assert resp is None
+
+    @pytest.mark.unit
     def test_pii_in_output_redacted(self, capsys):
         data = {"spans": [{"entity_group": "private_email", "score": 0.9}], "changed": True, "redacted": "[PRIVATE_EMAIL]"}
         mock_ft = MagicMock(return_value=data)
@@ -207,6 +224,57 @@ class TestCodexPostBashHook:
         assert resp is not None
         assert resp["decision"] == "block"
         assert "[PRIVATE_EMAIL]" in resp["reason"]
+
+    @pytest.mark.unit
+    def test_live_probe_dummy_secret_blocks_with_redacted_feedback(self, capsys):
+        output = 'password = "dummy-secret-value"'
+        mock_ft = MagicMock(return_value={"spans": [], "changed": False})
+        resp, code = _run_hook(post_bash_hook, {
+            "toolName": "Bash",
+            "tool_response": {"output": output},
+        }, capsys, filter_mock=mock_ft)
+        assert resp is not None
+        assert resp["decision"] == "block"
+        assert "[REDACTED CREDENTIAL: KeywordDetector]" in resp["reason"]
+        assert "dummy-secret-value" not in json.dumps(resp)
+        assert "modifiedResult" not in resp
+        assert "updatedToolOutput" not in json.dumps(resp)
+
+    @pytest.mark.unit
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            {"toolName": "Bash", "tool_response": {"output": "contact person@example.test"}},
+            {"tool_name": "Bash", "tool_response": {"stdout": "contact person@example.test"}},
+        ],
+    )
+    def test_live_probe_payload_variants_block_with_private_email_redacted(self, payload, capsys):
+        data = {
+            "spans": [{"entity_group": "private_email", "score": 0.9, "word": "person@example.test"}],
+            "changed": True,
+            "redacted": "contact [PRIVATE_EMAIL]",
+        }
+        mock_ft = MagicMock(return_value=data)
+        resp, code = _run_hook(post_bash_hook, payload, capsys, filter_mock=mock_ft)
+        assert resp is not None
+        assert resp["decision"] == "block"
+        assert "contact [PRIVATE_EMAIL]" in resp["reason"]
+        assert "person@example.test" not in json.dumps(resp)
+
+    @pytest.mark.unit
+    def test_live_probe_truncation_note_added_to_block_reason(self, capsys):
+        output = "x" * (post_bash_hook.MAX_SCAN_BYTES + 1)
+        data = {
+            "spans": [{"entity_group": "secret", "score": 0.9, "word": "dummy"}],
+            "changed": True,
+            "redacted": "[SECRET]",
+        }
+        mock_ft = MagicMock(return_value=data)
+        resp, code = _run_hook(post_bash_hook, {
+            "tool_response": {"output": output},
+        }, capsys, filter_mock=mock_ft)
+        assert resp["decision"] == "block"
+        assert "truncated content beyond 50KB was not scanned" in resp["reason"]
 
     @pytest.mark.unit
     def test_filter_unavailable_warns_without_blocking_no_content(self, capsys):
