@@ -1,17 +1,27 @@
 # privacy-filter
 [![MIT License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-PII guard hooks for AI agent runtimes (Codex, Claude Code, Copilot CLI).
+> **⚠️ Experimental research project** — This is an active exploration of runtime privacy controls for AI agents. The architecture, APIs, and hook contracts are subject to change. Contributions and feedback are welcome, but expect rough edges.
 
-Intercepts prompts, command strings, and tool output to detect and block or redact sensitive content before it reaches the frontier model or gets logged.
+A privacy layer for AI agent runtimes (Codex, Claude Code, Copilot CLI) that combines a **local filter service** for NLP-based PII detection with **deterministic hook pipelines** that intercept prompts, command strings, and tool output — blocking or redacting sensitive content before it reaches the frontier model.
+
+The system has two main components:
+
+1. **Filter service** (`privacy_router/`) — a local/LAN HTTP service backed by an NLP model that classifies text for PII entities
+2. **Agent hook pipelines** (`pii_guard` library + thin per-agent adapters) — in-process hooks that run deterministic pattern matching (regex, `detect-secrets`), call the filter service for NLP classification, enforce policy decisions (allow/redact/block/handoff), and log every screening decision
+
+The hooks work standalone with deterministic patterns when the filter service is unavailable — the service adds NLP-based detection depth, not a hard dependency.
 
 ---
 
 ## How it works
 
-The local/LAN filter service configured for the workstation provides NLP-based PII detection. The hooks add deterministic regex patterns on top as a fallback — so obvious PII (SSNs, private keys, credential URLs) is caught even when the model service is unavailable. Tests and live probes should use `PII_GUARD_FILTER_URL` when they need to target a non-default filter endpoint.
+The system operates in two tiers:
 
-In-process `detect-secrets` runs on the workstation to catch cloud-provider credentials (AWS, GitHub, OpenAI, Slack, JWT, private keys, …) **before** any content reaches the LAN filter or the frontier model. An audit log records every screening decision; an injection-detection client banners content from untrusted external sources (Outlook email, web fetch, GitHub issue/PR bodies).
+- **Tier 1 (always available):** Deterministic regex patterns and in-process [`detect-secrets`](https://github.com/Yelp/detect-secrets) catch obvious PII (SSNs, private keys, credential URLs, cloud-provider tokens) with zero network dependencies.
+- **Tier 2 (when filter service is running):** The local/LAN filter service provides NLP-based entity recognition for subtler PII (names in context, partial addresses, etc.). Tests and live probes should use `PII_GUARD_FILTER_URL` when they need to target a non-default filter endpoint.
+
+An audit log records every screening decision. An injection-detection client banners content from untrusted external sources (Outlook email, web fetch, GitHub issue/PR bodies).
 
 **Risk levels** — `High > Medium > Low`:
 
@@ -79,7 +89,10 @@ If these environment variables are unset, deterministic patterns still protect a
 
 ## Architecture
 
-The `pii_guard` Python package (`agent-tools/pii-guard/pii_guard/`) is the single source of truth. Agent-specific hook scripts are thin adapters.
+The system has two runtime surfaces:
+
+1. **Filter service** (`privacy_router/`) — FastAPI app hosting `/filter` and `/health` endpoints, backed by a local NLP model (Ollama). Provides entity-level PII classification and injection detection. Can run on the same machine or a LAN host.
+2. **Hook pipelines** (`pii_guard` library) — the `pii_guard` Python package (`agent-tools/pii-guard/pii_guard/`) is the single source of truth for detection logic. Agent-specific hook scripts are thin adapters that parse the host payload, call `pii_guard`, and emit the host-specific response.
 
 ```
 agent-tools/pii-guard/
@@ -205,6 +218,9 @@ python -m pytest agent-tools/pii-guard/tests/ -m integration -v
 
 | Variable | Default | Description |
 |----------|---------|-------------|
+| `PII_GUARD_FILTER_URL` | _(none)_ | Filter service endpoint (e.g. `http://localhost:8005/filter`). NLP detection disabled when unset. |
+| `PII_GUARD_OLLAMA_URL` | _(none)_ | Ollama endpoint for local summarization (e.g. `http://localhost:11434`). Summarization disabled when unset. |
+| `PII_GUARD_INJECT_CHECK_URL` | _(none)_ | Injection detection endpoint (e.g. `http://localhost:8005/inject-check`). Injection detection disabled when unset. |
 | `PII_GUARD_AUDIT_LOG` | `~/.local/state/pii-guard/decisions.jsonl` | Audit log path override |
 | `PII_GUARD_DECISION_ID` | _(none)_ | Explicit turn correlation ID (skips PPID file lookup) |
 | `PRIVACY_INJECTION_BLOCK` | `0` | Set to `1` to block (not just warn) on detected injection |
