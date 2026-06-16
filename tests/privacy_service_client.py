@@ -1,4 +1,4 @@
-"""Test helper for the live privacy-filter service contract."""
+"""Test helper for the live agent-privacy filter service contract."""
 from __future__ import annotations
 
 import os

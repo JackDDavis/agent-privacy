@@ -1,4 +1,4 @@
-# Copilot Instructions for `privacy-filter`
+# Copilot Instructions for `agent-privacy`
 
 ## Build, test, and lint commands
 

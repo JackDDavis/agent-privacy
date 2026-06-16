@@ -1,4 +1,4 @@
-# privacy-filter
+# agent-privacy
 [![MIT License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 > **⚠️ Experimental research project** — This is an active exploration of runtime privacy controls for AI agents. The architecture, APIs, and hook contracts are subject to change. Contributions and feedback are welcome, but expect rough edges.
