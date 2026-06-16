@@ -1,4 +1,4 @@
-# privacy-filter
+# agent-privacy
 
 PII guard hooks for AI agent runtimes (Codex, Claude Code, Copilot CLI).
 
