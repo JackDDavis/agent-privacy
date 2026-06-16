@@ -64,6 +64,18 @@ class TestClassifyHandoffTaskDirect(unittest.TestCase):
         )
         self.assertEqual(route, HandoffRoute.DIRECT)
 
+    def test_prompt_sensitive_content_high(self):
+        route = classify_handoff_task(
+            "prompt", "", "prompt_sensitive_content", RiskLevel.HIGH
+        )
+        self.assertEqual(route, HandoffRoute.DIRECT)
+
+    def test_file_content_high_risk_entities_high(self):
+        route = classify_handoff_task(
+            "file_content", "cat creds.txt", "high_risk_entities", RiskLevel.HIGH
+        )
+        self.assertEqual(route, HandoffRoute.DIRECT)
+
     def test_prompt_redact_upgraded_to_handoff_any_risk(self):
         for risk in (RiskLevel.LOW, RiskLevel.MEDIUM, RiskLevel.HIGH):
             with self.subTest(risk=risk):
@@ -90,18 +102,6 @@ class TestClassifyHandoffTaskOpenClaw(unittest.TestCase):
     def test_file_content_secret_search_high(self):
         route = classify_handoff_task(
             "file_content", "rg secrets .env", "secret_search", RiskLevel.HIGH
-        )
-        self.assertEqual(route, HandoffRoute.OPENCLAW)
-
-    def test_file_content_high_risk_entities_high(self):
-        route = classify_handoff_task(
-            "file_content", "cat creds.txt", "high_risk_entities", RiskLevel.HIGH
-        )
-        self.assertEqual(route, HandoffRoute.OPENCLAW)
-
-    def test_prompt_sensitive_content_high(self):
-        route = classify_handoff_task(
-            "prompt", "", "prompt_sensitive_content", RiskLevel.HIGH
         )
         self.assertEqual(route, HandoffRoute.OPENCLAW)
 
@@ -197,8 +197,8 @@ class TestRouteToDirectInference(unittest.TestCase):
 class TestRouteHandoffDirect(unittest.TestCase):
 
     def test_direct_route_calls_route_to_direct_inference(self):
-        req = _req(source="file_content", command="cat notes.txt")
-        dec = _decision(matched_policy="bounded_source_inspection", risk_level=RiskLevel.MEDIUM)
+        req = _req(source="prompt", command="")
+        dec = _decision(matched_policy="prompt_sensitive_content", risk_level=RiskLevel.LOW)
 
         with patch("privacy_router.handoff_router.route_to_direct_inference", return_value="Summary: ok.") as mock_direct, \
              patch("privacy_router.handoff_router.load_direct_inference_config") as mock_cfg:
@@ -209,8 +209,8 @@ class TestRouteHandoffDirect(unittest.TestCase):
         self.assertEqual(result, "Summary: ok.")
 
     def test_direct_route_does_not_call_route_to_local_agent(self):
-        req = _req(source="file_content", command="cat notes.txt")
-        dec = _decision(matched_policy="bounded_source_inspection", risk_level=RiskLevel.MEDIUM)
+        req = _req(source="prompt", command="")
+        dec = _decision(matched_policy="prompt_sensitive_content", risk_level=RiskLevel.LOW)
 
         with patch("privacy_router.handoff_router.route_to_direct_inference", return_value="Summary: ok."), \
              patch("privacy_router.handoff_router.load_direct_inference_config") as mock_cfg, \
@@ -247,8 +247,8 @@ class TestRouteHandoffOpenClaw(unittest.TestCase):
 class TestRouteHandoffErrorPropagation(unittest.TestCase):
 
     def test_direct_path_runtime_error_propagates(self):
-        req = _req(source="file_content", command="cat notes.txt")
-        dec = _decision(matched_policy="bounded_source_inspection", risk_level=RiskLevel.MEDIUM)
+        req = _req(source="prompt", command="")
+        dec = _decision(matched_policy="prompt_sensitive_content", risk_level=RiskLevel.LOW)
 
         with patch("privacy_router.handoff_router.route_to_direct_inference", side_effect=RuntimeError("ollama down")), \
              patch("privacy_router.handoff_router.load_direct_inference_config") as mock_cfg:

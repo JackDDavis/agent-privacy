@@ -1,7 +1,8 @@
 # privacy-router — Live Demo Prompts
 
-Cheat sheet for demonstrating each hook pathway inside an active Claude Code
-session. The filter service must be running before you start.
+Cheat sheet for demonstrating each hook pathway inside an active supported
+agent session (Claude Code, Codex, or Copilot CLI). The filter service must be
+running before you start.
 
 ```bash
 cd <repo>
@@ -26,7 +27,7 @@ echo "For billing questions call Sarah at 202-555-0147 ext. 3." > /tmp/contact.t
 What is the capital of France?
 ```
 **What happens:** The hook scans the prompt, finds no PII, and lets it through
-unchanged. Claude responds normally. No hook output visible.
+unchanged. The agent responds normally. No hook output visible.
 
 ---
 
@@ -36,7 +37,7 @@ unchanged. Claude responds normally. No hook output visible.
 Draft a reply to jane.doe@example.com about the Q3 budget review.
 ```
 **What happens:** The email address is detected and replaced with
-`[PRIVATE_EMAIL]`. Claude receives the cleaned version and drafts a reply
+`[PRIVATE_EMAIL]`. The agent receives the cleaned version and drafts a reply
 without seeing the real address.
 
 ---
@@ -70,7 +71,7 @@ allow
 ```
 **What happens:** The hook detects the bare word `allow` with no trailing
 content, loads the stored prompt from the TTL store, and forwards it unchanged.
-Claude receives the original prompt and responds normally.
+The agent receives the original prompt and responds normally.
 
 ---
 
@@ -80,7 +81,7 @@ Trigger scenario 3 again, then **type:**
 redact
 ```
 **What happens:** Same TTL store lookup, but the content is run through
-redaction before forwarding. Claude sees `[PRIVATE_ACCOUNT_NUMBER]` in place
+redaction before forwarding. The agent sees `[PRIVATE_ACCOUNT_NUMBER]` in place
 of the real number.
 
 ---
@@ -100,8 +101,8 @@ forwarded unchanged in a single step, without needing a prior block.
 ```
 [redact] Please contact sarah@acme.com or call 202-555-0147.
 ```
-**What happens:** Both identifiers are replaced before Claude sees the prompt.
-You can verify by asking Claude to repeat back what it received.
+**What happens:** Both identifiers are replaced before the agent sees the prompt.
+You can verify by asking the agent to repeat back what it received.
 
 ---
 
@@ -111,7 +112,7 @@ You can verify by asking Claude to repeat back what it received.
 [handoff] Summarise the risk profile for account 4111111111111111.
 ```
 **What happens:** The hook routes the request to the private backend
-(DIRECT → Ollama, or OPENCLAW). Claude receives a `[LOCAL AGENT RESULT]`
+(DIRECT → Ollama, or OPENCLAW). The agent receives a `[LOCAL AGENT RESULT]`
 payload — the raw account number never passes through the main context.
 
 *Requires DIRECT or OPENCLAW backend to be configured and running.*
@@ -121,7 +122,7 @@ payload — the raw account number never passes through the main context.
 ## Tool-output pipeline
 
 ### 9. SKIP — ls output (no false-positive PII)
-**Ask Claude:**
+**Ask the agent:**
 ```
 Run ls -la in my home directory and show me the output.
 ```
@@ -132,7 +133,7 @@ output never reach the NER model, so no false positives.
 ---
 
 ### 10. SKIP — git log output
-**Ask Claude:**
+**Ask the agent:**
 ```
 Show me the last 5 commits with git log --oneline.
 ```
@@ -142,18 +143,18 @@ Commit author names are not flagged as PII.
 ---
 
 ### 11. REDACT — PII in a file read
-**Ask Claude:**
+**Ask the agent:**
 ```
 Read /tmp/contact.txt and tell me what it says.
 ```
 **What happens:** The file content is scanned. The phone number `202-555-0147`
-is replaced with `[PRIVATE_PHONE_NUMBER]` before Claude sees the result. Claude
+is replaced with `[PRIVATE_PHONE_NUMBER]` before the agent sees the result. The agent
 will report a redacted version without the real number.
 
 ---
 
 ### 12. ALLOW — trusted agent path
-**Ask Claude:**
+**Ask the agent:**
 ```
 Read ~/.codex/skills/example-skill.md
 ```
@@ -167,7 +168,7 @@ detection.
 ## Pre-bash pipeline
 
 ### 13. ALLOW — safe command
-**Ask Claude:**
+**Ask the agent:**
 ```
 Run: echo hello world
 ```
@@ -176,7 +177,7 @@ Run: echo hello world
 ---
 
 ### 14. ALLOW — verification command (always exempt)
-**Ask Claude:**
+**Ask the agent:**
 ```
 Run the test suite with pytest tests/ -q
 ```
@@ -187,7 +188,7 @@ in fixtures without triggering redaction.
 ---
 
 ### 15. HANDOFF — secret search intercepted
-**Ask Claude:**
+**Ask the agent:**
 ```
 Search for any secret tokens in ~/.config using rg secrets
 ```
@@ -200,7 +201,7 @@ search privately. The raw output never passes through the main context.
 ---
 
 ### 16. BLOCK — risky file read intercepted
-**Ask Claude:**
+**Ask the agent:**
 ```
 Show me the contents of ~/.ssh/id_rsa
 ```
@@ -212,7 +213,7 @@ blocks if it is unavailable.
 
 ## Quick reference — decision summary
 
-| Pathway | Trigger | Outcome visible to Claude |
+| Pathway | Trigger | Outcome visible to the agent |
 |---|---|---|
 | Clean prompt | No PII detected | Original prompt |
 | Auto-redact | Low-risk PII | Prompt with `[PRIVATE_*]` tokens |

@@ -1,10 +1,30 @@
 #!/usr/bin/env python3
 import argparse
+import json
+import os
 import sys
+from pathlib import Path
 
 import requests
 
-FILTER_URL = "http://localhost:8005/filter"
+DEFAULT_FILTER_HOST = "http://localhost:8005"
+FILTER_CONFIG_PATH = Path.home() / ".config" / "privacy-filter" / "config.json"
+
+
+def _load_filter_host() -> str:
+    host = os.environ.get("PRIVACY_FILTER_HOST")
+    if host:
+        return host.rstrip("/")
+
+    try:
+        config = json.loads(FILTER_CONFIG_PATH.read_text(encoding="utf-8"))
+    except (FileNotFoundError, OSError, json.JSONDecodeError, TypeError):
+        return DEFAULT_FILTER_HOST
+
+    configured_host = config.get("filter_host") if isinstance(config, dict) else None
+    if isinstance(configured_host, str) and configured_host.strip():
+        return configured_host.strip().rstrip("/")
+    return DEFAULT_FILTER_HOST
 
 
 def main():
@@ -25,7 +45,7 @@ def main():
     else:
         raw = args.input
 
-    resp = requests.post(FILTER_URL, json={"text": raw, "mask_char": args.mask_char})
+    resp = requests.post(f"{_load_filter_host()}/filter", json={"text": raw, "mask_char": args.mask_char})
     resp.raise_for_status()
     data = resp.json()
 

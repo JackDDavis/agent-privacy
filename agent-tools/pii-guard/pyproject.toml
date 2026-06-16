@@ -7,6 +7,10 @@ name = "pii-guard"
 version = "0.1.0"
 requires-python = ">=3.11"
 description = "Shared PII classification and response library for agent hooks"
+dependencies = [
+    "requests>=2.28",
+    "detect-secrets>=1.4.0",
+]
 
 [tool.setuptools.packages.find]
 include = ["pii_guard*"]

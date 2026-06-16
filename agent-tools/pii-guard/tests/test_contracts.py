@@ -55,6 +55,24 @@ class TestCodexResponse:
     def test_medium_prompt_blocks(self):
         resp = build_codex_response(RiskLevel.Medium, hook_type="prompt")
         assert resp["decision"] == "block"
+        assert "Route to OpenClaw" in resp["reason"]
+
+    @pytest.mark.unit
+    def test_medium_prompt_with_redaction_offers_handoff(self):
+        data = {
+            "redacted": "check junk mail for [PRIVATE_EMAIL]",
+            "spans": [{"entity_group": "private_email", "score": 0.9, "word": "a@b.com"}],
+        }
+        resp = build_codex_response(
+            RiskLevel.Medium,
+            data=data,
+            text="check junk mail for a@b.com",
+            hook_type="prompt",
+        )
+        assert resp["decision"] == "block"
+        assert "Send redacted" in resp["reason"]
+        assert "Route to OpenClaw" in resp["reason"]
+        assert "Edit" in resp["reason"]
 
 
 class TestClaudeResponse:
@@ -68,15 +86,25 @@ class TestClaudeResponse:
         assert resp["decision"] == "block"
 
     @pytest.mark.unit
-    def test_low_prompt_includes_allow_prefix(self):
+    def test_low_prompt_uses_additional_context(self):
         data = {"spans": [{"entity_group": "private_person", "score": 0.9, "word": "Bob"}]}
         resp = build_claude_response(RiskLevel.Low, data=data, hook_type="prompt")
-        assert "1:" in resp["reason"]
+        # Non-blocking: hookSpecificOutput with additionalContext (no "decision":"block")
+        assert "decision" not in resp
+        assert resp["hookSpecificOutput"]["hookEventName"] == "UserPromptSubmit"
+        assert "Bob" in resp["hookSpecificOutput"]["additionalContext"]
+        assert "1:" in resp["hookSpecificOutput"]["additionalContext"]
 
     @pytest.mark.unit
     def test_high_tool_blocks(self):
         resp = build_claude_response(RiskLevel.High, hook_type="tool")
         assert resp["continue"] is False
+
+    @pytest.mark.unit
+    def test_medium_prompt_offers_handoff(self):
+        resp = build_claude_response(RiskLevel.Medium, hook_type="prompt")
+        assert resp["decision"] == "block"
+        assert "Route to OpenClaw" in resp["reason"]
 
 
 class TestCopilotResponse:
@@ -91,15 +119,23 @@ class TestCopilotResponse:
         assert resp["handledBy"] == "pii-guard"
 
     @pytest.mark.unit
-    def test_low_prompt_includes_allow_prefix(self):
+    def test_low_prompt_passes_through(self):
+        # Non-blocking: Copilot has no inline-guidance channel, so Low → None
+        # which lets the prompt through. Audit log still records risk_level=Low.
         data = {"spans": [{"entity_group": "private_person", "score": 0.9, "word": "Eve"}]}
         resp = build_copilot_response(RiskLevel.Low, data=data, hook_type="prompt")
-        assert "1:" in resp["responseContent"]
+        assert resp is None
 
     @pytest.mark.unit
     def test_high_tool_blocks(self):
         resp = build_copilot_response(RiskLevel.High, hook_type="tool")
         assert resp["continue"] is False
+
+    @pytest.mark.unit
+    def test_medium_prompt_offers_handoff(self):
+        resp = build_copilot_response(RiskLevel.Medium, hook_type="prompt")
+        assert resp["handled"] is True
+        assert "Route to OpenClaw" in resp["responseContent"]
 
 
 class TestFailClosedResponses:
@@ -107,7 +143,9 @@ class TestFailClosedResponses:
     def test_warn_response_no_content(self):
         """Filter unavailable + no high patterns → warn with no content."""
         resp = build_warn_response("codex")
-        assert resp["decision"] == "block"
+        assert resp["hookSpecificOutput"]["hookEventName"] == "PostToolUse"
+        assert "additionalContext" in resp["hookSpecificOutput"]
+        assert "decision" not in resp
         # No raw content fields
         assert "output" not in resp
         assert "redacted" not in resp

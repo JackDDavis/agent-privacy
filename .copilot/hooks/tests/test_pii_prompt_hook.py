@@ -6,19 +6,22 @@ The preToolUse hook is retained as backup for any tool call that occurs after a
 PII prompt has already been flagged.
 
 Run all:
-    /home/jack/.venvs/shared-tools/bin/pytest tests/test_pii_prompt_hook.py -v
+    pytest tests/test_pii_prompt_hook.py -v
 
 Unit only (no network):
-    /home/jack/.venvs/shared-tools/bin/pytest tests/test_pii_prompt_hook.py -v -m unit
+    pytest tests/test_pii_prompt_hook.py -v -m unit
 
-Integration (requires jdNorth /filter endpoint):
-    /home/jack/.venvs/shared-tools/bin/pytest tests/test_pii_prompt_hook.py -v -m integration
+Integration (requires live /filter service endpoint):
+    pytest tests/test_pii_prompt_hook.py -v -m integration
 """
 import io
 import json
+import os
 import sys
 import tempfile
 from pathlib import Path
+
+_HOME = str(Path.home())
 from unittest.mock import patch
 
 import pytest
@@ -30,6 +33,7 @@ import pii_pre_tool_hook as pre_tool_hook  # noqa: E402
 
 _PENDING_DIR = Path(tempfile.gettempdir()) / "copilot_pii_pending"
 _FLAG = _PENDING_DIR / "pii_finding.json"
+LIVE_FILTER_ENV_REASON = "requires PII_GUARD_FILTER_URL"
 
 # ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -112,11 +116,14 @@ def test_passthrough_empty_prompt(capsys):
 
 @pytest.mark.unit
 def test_passthrough_filter_unreachable(capsys):
-    """If /filter is down, the prompt passes through (fail-open)."""
+    """If /filter is down, the prompt fails closed with no raw prompt echo."""
     with patch("pii_prompt_hook.filter_text", return_value=None):
         output, code = run_prompt_hook(make_payload("415-743-9897 is the number"), capsys)
     assert code == 0
-    assert output is None
+    assert output is not None
+    assert output["handled"] is True
+    assert "filter unavailable" in output["responseContent"]
+    assert "415-743-9897" not in output["responseContent"]
 
 
 @pytest.mark.unit
@@ -207,7 +214,7 @@ def test_secret_wins_over_phone_in_mixed_prompt(capsys):
 @pytest.mark.unit
 def test_github_owner_repo_secret_span_passes_through(capsys):
     """GitHub owner/repo identifiers are project context, not secrets."""
-    prompt = "repo is JackDDavis/privacy-filter"
+    prompt = "repo is example-org/privacy-filter"
     with patch("pii_prompt_hook.filter_text", return_value={
         "original": prompt,
         "redacted": "repo is [SECRET]",
@@ -216,7 +223,7 @@ def test_github_owner_repo_secret_span_passes_through(capsys):
             {
                 "entity_group": "secret",
                 "score": 0.95,
-                "word": " JackDDavis/privacy-filter",
+                "word": " example-org/privacy-filter",
                 "start": 7,
                 "end": 33,
             }
@@ -231,7 +238,7 @@ def test_github_owner_repo_secret_span_passes_through(capsys):
 @pytest.mark.unit
 def test_split_github_owner_repo_secret_spans_pass_through(capsys):
     """Split secret spans inside one GitHub repo identifier are ignored."""
-    prompt = "github repo is JackDDavis/privacy-filter"
+    prompt = "github repo is example-org/privacy-filter"
     with patch("pii_prompt_hook.filter_text", return_value={
         "original": prompt,
         "redacted": "github repo is [SECRET]",
@@ -240,7 +247,7 @@ def test_split_github_owner_repo_secret_spans_pass_through(capsys):
             {
                 "entity_group": "secret",
                 "score": 0.95,
-                "word": " JackDDavis/privacy",
+                "word": " example-org/privacy",
                 "start": 14,
                 "end": 33,
             },
@@ -262,7 +269,7 @@ def test_split_github_owner_repo_secret_spans_pass_through(capsys):
 @pytest.mark.unit
 def test_github_url_private_url_span_passes_through(capsys):
     """GitHub repo URLs are project context, not private URLs."""
-    prompt = "https://github.com/JackDDavis/privacy-filter"
+    prompt = "https://github.com/example-org/privacy-filter"
     with patch("pii_prompt_hook.filter_text", return_value={
         "original": prompt,
         "redacted": "[PRIVATE_URL]",
@@ -459,7 +466,7 @@ def test_split_windows_drive_private_address_spans_pass_through(capsys):
 @pytest.mark.unit
 def test_windows_path_private_address_span_passes_through(capsys):
     """Windows paths are navigational context, not private addresses."""
-    prompt = r"look under C:\Users\jackd\OneDrive"
+    prompt = r"look under C:\Users\testuser\OneDrive"
     with patch("pii_prompt_hook.filter_text", return_value={
         "redacted": "look under [PRIVATE_ADDRESS]",
         "changed": True,
@@ -467,7 +474,7 @@ def test_windows_path_private_address_span_passes_through(capsys):
             {
                 "entity_group": "private_address",
                 "score": 0.92,
-                "word": r"C:\Users\jackd\OneDrive",
+                "word": r"C:\Users\testuser\OneDrive",
                 "start": 11,
                 "end": 37,
             }
@@ -483,7 +490,7 @@ def test_windows_path_private_address_span_passes_through(capsys):
 @pytest.mark.unit
 def test_name_spans_inside_windows_path_pass_through(capsys):
     """Path segments that look like names should not block navigation prompts."""
-    prompt = r"look under C:\Users\jackd\OneDrive"
+    prompt = r"look under C:\Users\testuser\OneDrive"
     with patch("pii_prompt_hook.filter_text", return_value={
         "redacted": prompt,
         "changed": False,
@@ -608,8 +615,8 @@ def test_allow_prefix_bypasses_scan(capsys):
 
 
 @pytest.mark.unit
-def test_low_risk_name_denied(capsys):
-    """Name detected → denied with low-risk message."""
+def test_low_risk_name_allowed_on_copilot(capsys):
+    """Name detected → allowed on Copilot (Low risk is non-blocking per contracts.py)."""
     with patch("pii_prompt_hook.filter_text", return_value={
         "changed": False, "spans": [
             {"entity_group": "private_person", "score": 0.92, "word": "John", "start": 0, "end": 4},
@@ -617,13 +624,13 @@ def test_low_risk_name_denied(capsys):
     }):
         output, code = run_prompt_hook(make_payload("John needs a refund"), capsys)
 
-    assert output["handled"] is True
-    assert "Name detected" in output["responseContent"]
-    assert "1:" in output["responseContent"]
+    assert code == 0
+    assert output is None  # Low risk is non-blocking on Copilot
 
 
 # ─── Integration tests (real /filter endpoint) ────────────────────────────────
 
+@pytest.mark.skipif(not os.environ.get("PII_GUARD_FILTER_URL"), reason=LIVE_FILTER_ENV_REASON)
 @pytest.mark.integration
 def test_integration_phone_denied_real_filter(capsys):
     """Real OPF service detects the phone and prompt hook handles it directly."""
@@ -637,6 +644,7 @@ def test_integration_phone_denied_real_filter(capsys):
     assert "415-743-9897" not in output["responseContent"]
 
 
+@pytest.mark.skipif(not os.environ.get("PII_GUARD_FILTER_URL"), reason=LIVE_FILTER_ENV_REASON)
 @pytest.mark.integration
 def test_integration_clean_prompt_passes_through(capsys):
     """Clean prompt passes through with real /filter."""

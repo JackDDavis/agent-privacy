@@ -1,23 +1,29 @@
-#!/home/jack/.venvs/shared-tools/bin/python
-"""Copilot CLI preToolUse Bash hook — thin adapter delegating to pii_guard.
+#!/usr/bin/env python3
+"""Copilot CLI preToolUse Bash hook — delegates to privacy_router.hook_runner.
 
 Skips # summarize commands (handled by local_summarize_hook.py).
-Fail-open: if /filter is unreachable, the command runs normally.
 """
 import json
+import os
 import re
 import sys
+from pathlib import Path
 
-from pii_guard.classifier import has_high_risk_spans
-from pii_guard.client import filter_text, TIMEOUT_FAST
+HOME_DIR = Path.home()
+REPO_DIR = Path(os.environ.get("PRIVACY_FILTER_REPO", HOME_DIR / "privacy-filter")).resolve()
+VENV_PYTHON = REPO_DIR / ".venv" / "bin" / "python"
+if VENV_PYTHON.exists() and Path(sys.executable) != VENV_PYTHON:
+    os.execv(str(VENV_PYTHON), [str(VENV_PYTHON), __file__, *sys.argv[1:]])
+
+if str(REPO_DIR) not in sys.path:
+    sys.path.insert(0, str(REPO_DIR))
+
+try:
+    from privacy_router.hook_runner import handle_pre_bash  # noqa: E402
+except Exception:  # pragma: no cover - import failure path is exercised by installed hooks
+    handle_pre_bash = None
 
 _SUMMARIZE_RE = re.compile(r"#\s*summarize\b", re.IGNORECASE)
-
-
-def _is_summarize_command(payload: dict) -> bool:
-    tool_input = payload.get("tool_input", {})
-    command = tool_input.get("command", "") if isinstance(tool_input, dict) else str(tool_input or "")
-    return bool(command and _SUMMARIZE_RE.search(command))
 
 
 def _get_command(payload: dict) -> str:
@@ -27,29 +33,41 @@ def _get_command(payload: dict) -> str:
     return str(tool_input)
 
 
-def main() -> int:
-    payload = json.load(sys.stdin)
-
-    if _is_summarize_command(payload):
-        return 0  # handled by local_summarize_hook.py
-
+def _is_summarize_command(payload: dict) -> bool:
     command = _get_command(payload)
-    if not command:
+    return bool(command and _SUMMARIZE_RE.search(command))
+
+
+def _to_copilot_pre_tool_response(result: dict) -> dict:
+    if result.get("decision") == "block":
+        return {
+            "permissionDecision": "deny",
+            "permissionDecisionReason": result.get("reason", "[PII GUARD] Command blocked."),
+        }
+    return result
+
+
+def main() -> int:
+    try:
+        payload = json.load(sys.stdin)
+    except (json.JSONDecodeError, ValueError):
         return 0
 
-    data = filter_text(command, timeout=TIMEOUT_FAST)
-    if data is None:
-        return 0  # filter unavailable — fail-open
+    if _is_summarize_command(payload):
+        return 0
 
-    if has_high_risk_spans(data):
-        print(json.dumps({
-            "continue": False,
-            "stopReason": (
-                "[PII GUARD] Command contains sensitive content (secret or account number). "
-                "Remove the sensitive value from the command and retry."
-            ),
-        }))
+    try:
+        if handle_pre_bash is None:
+            raise RuntimeError("privacy_router unavailable")
+        result = handle_pre_bash(payload)
+    except Exception:
+        result = {
+            "permissionDecision": "deny",
+            "permissionDecisionReason": "[PII GUARD] Internal error -- blocked for safety.",
+        }
 
+    if result:
+        print(json.dumps(_to_copilot_pre_tool_response(result)))
     return 0
 
 

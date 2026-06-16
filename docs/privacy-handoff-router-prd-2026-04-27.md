@@ -67,6 +67,11 @@ Use direct inference when the task is mainly:
 - short withheld-note generation
 - no tool use needed
 
+Direct inference is a local/private backend, so eligibility is based on the
+shape of the task rather than sensitivity alone. It may receive high-risk
+content when the required output is a minimal shaped answer; it must not mirror
+the source content back in its original shape.
+
 ### OpenClaw
 
 Use OpenClaw when the task is mainly:
@@ -132,4 +137,3 @@ Track:
 - Should direct inference be the default for all summary-only handoffs?
 - Should OpenClaw be a strict fallback, or only used when the router marks the task as actionable?
 - Do we want per-source rules for prompt, Bash output, and file content?
-

@@ -1,0 +1,12 @@
+# Core dependencies
+-r requirements-core.txt
+
+# NLP model / filter service
+torch
+transformers
+accelerate
+safetensors
+
+# Filter service runtime
+fastapi
+uvicorn[standard]

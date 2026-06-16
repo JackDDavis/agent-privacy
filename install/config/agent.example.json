@@ -1,6 +1,6 @@
 {
   "command": [
-    "/home/<user>/.npm-global/bin/openclaw",
+    "openclaw",
     "agent",
     "--agent",
     "main"

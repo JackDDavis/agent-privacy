@@ -95,20 +95,19 @@ On success, the downstream agent receives a `[LOCAL AGENT RESULT]` payload.
 ```mermaid
 flowchart TD
     A[Handoff request] --> B{Source / policy / risk}
-    B -->|bounded_source_inspection + medium| C[DIRECT]
-    B -->|prompt_sensitive_content + low or medium| C
+    B -->|bounded_source_inspection| C[DIRECT]
+    B -->|prompt_sensitive_content| C
     B -->|prompt_redact_upgraded_to_handoff| C
+    B -->|high_risk_entities + file_content| C
     B -->|bash_command| D[OPENCLAW]
     B -->|secret_search + high| D
-    B -->|high_risk_entities + high| D
-    B -->|prompt_sensitive_content + high| D
     B -->|unknown combination| D
 ```
 
 The current route selection is intentionally conservative:
 
-- DIRECT is used for bounded summarization-style tasks where a minimal structured answer is sufficient
-- OPENCLAW is used for command-oriented, high-risk, and unknown cases
+- DIRECT is local/private and may receive high-risk content for bounded summarization, minimal extraction, and shaped return payloads
+- OPENCLAW is used for command-oriented, agentic/tool-heavy, and unknown cases
 - backend failures propagate as handoff failures rather than silently falling back
 
 ## Tool-output flow
@@ -121,7 +120,7 @@ flowchart TD
     C -->|No| E[Scan output locally]
     E --> F{Policy result}
     F -->|Allow| G[Continue]
-    F -->|Redact| H[Return redacted output]
+    F -->|Redact| H[Replace or block with redacted output]
     F -->|Handoff| I[Route through privacy_router/handoff_router.py]
     F -->|Block| J[Stop or degrade based on category]
 ```
@@ -140,6 +139,10 @@ Typical behavior:
 - verification output usually prefers redaction
 - trusted bounded reads are treated differently from untrusted reads
 - high-risk or secret-oriented cases can route to a private backend
+- Claude Code receives redacted output through `updatedToolOutput`
+- Copilot CLI receives redacted output through `modifiedResult.textResultForLlm`
+- Codex blocks with redacted feedback because replacement is not treated as a reliable live control
+- `additionalContext` is advisory only and must not be treated as replacement
 
 ## Pre-bash flow
 
@@ -157,6 +160,8 @@ flowchart TD
 3. Structurally risky commands can be blocked or routed before execution.
 
 This protects against risky command patterns even before the normal output-routing layer would run.
+
+The structural check models more than obvious `cat .env` style reads. It also treats sensitive reads as model-visible when the command copies content to stdout/stderr aliases such as `/dev/stdout`, `/dev/fd/1`, `/proc/<pid>/fd/1`, `/proc/<pid>/fd/2`, or process-substitution destinations such as `>(cat)`.
 
 ## Handoff flow
 

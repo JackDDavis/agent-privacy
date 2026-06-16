@@ -6,7 +6,11 @@ RiskLevel. High always beats Medium beats Low beats None.
 from __future__ import annotations
 
 import enum
+from pathlib import Path
 import re
+
+from pii_guard.locations import safe_location_result
+from pii_guard.secrets import has_secrets, is_metadata_command, scan_secrets
 
 # ── Risk levels ───────────────────────────────────────────────────────────────
 
@@ -83,12 +87,27 @@ def classify_crud(hook_event: str, tool_name: str | None = None) -> CRUDClass:
 _HIGH_RISK_GROUPS = {"secret", "account_number"}
 _REDACTABLE_PII_GROUPS = {"private_phone", "private_email", "private_address", "private_url"}
 _LOW_RISK_GROUPS = {"private_person", "private_date"}
+_BENIGN_LOW_RISK_WORDS = {
+    "i",
+    "i'd",
+    "i'll",
+    "i'm",
+    "i've",
+    "im",
+    "it's",
+    "it’s",
+}
 
 
 # ── Deterministic regex patterns ─────────────────────────────────────────────
 
 _SSN_RE = re.compile(r'\b\d{3}-\d{2}-\d{4}\b')
 _GIT_SHA_RE = re.compile(r'\b[0-9a-f]{40}\b')
+_UUID_RE = re.compile(
+    r'\b[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}\b',
+    re.IGNORECASE,
+)
+_HEX_HASH_RE = re.compile(r'\b(?=[0-9a-f]*[a-f])[0-9a-f]{16,64}\b')
 _PHONE_RE = re.compile(r'(?<!\w)(?:\+?1[-.\s]?)?(?:\(?\d{3}\)?[-.\s]?)\d{3}[-.\s]?\d{4}(?!\w)')
 _EMAIL_RE = re.compile(r'\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b', re.IGNORECASE)
 _ADDRESS_RE = re.compile(
@@ -140,9 +159,33 @@ _GITHUB_REPO_CONTEXT_RE = re.compile(
     r'|(?<![\w.-])[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?![\w.-])',
     re.IGNORECASE,
 )
+# RFC 1918 private IP URLs (10.x, 172.16-31.x, 192.168.x) — not PII,
+# but the NLP model tags them as private_url. Exempt unless they carry
+# sensitive query parameters (checked by _span_in_context via allow_sensitive_url=False).
+_PRIVATE_IP_URL_CONTEXT_RE = re.compile(
+    r'\bhttps?://'
+    r'(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}'
+    r'|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}'
+    r'|192\.168\.\d{1,3}\.\d{1,3}'
+    r'|127\.\d{1,3}\.\d{1,3}\.\d{1,3}'
+    r'|localhost)'
+    r'(?::\d+)?(?:/[^\s<>"\']*)?',
+    re.IGNORECASE,
+)
 _SLASH_COMMAND_RE = re.compile(r'^\s*/[A-Za-z0-9][A-Za-z0-9_:-]*(?:\s|$)')
 _SESSION_RESUME_RE = re.compile(
     r'^\s*(?:resume\s+session|codex\s+resume)\s+\S+',
+    re.IGNORECASE,
+)
+_HOME_CONTEXT = re.escape(str(Path.home()))
+_LOCAL_PATH_CONTEXT_RE = re.compile(
+    r'(?:'
+    r'\\\\wsl\.localhost\\[^\\\s]+\\home\\[^\\\s]+\\[^\s<>"\')\]]+'
+    r'|'
+    rf'{_HOME_CONTEXT}/[^\s<>"\')\]]+'
+    r'|'
+    r'(?:\./)?(?:specs|\.specify)/[^\s<>"\')\]]+'
+    r')',
     re.IGNORECASE,
 )
 
@@ -204,6 +247,21 @@ def is_benign_address_span(span: dict, data: dict | None = None) -> bool:
     )
 
 
+def is_benign_account_number_span(span: dict) -> bool:
+    """Return True for UUIDs and hex hashes misclassified as account numbers.
+
+    Developer tool output is full of UUIDs (decision IDs, correlation tokens)
+    and hex digests (SHA-256 prefixes, content hashes) that the NLP model
+    flags as ``account_number``.  These are not real account numbers.
+    """
+    if span.get("entity_group") != "account_number":
+        return False
+    word = (span.get("word") or "").strip()
+    if not word:
+        return False
+    return bool(_UUID_RE.fullmatch(word) or _HEX_HASH_RE.fullmatch(word))
+
+
 def _is_span_in_windows_drive_context(span: dict, data: dict) -> bool:
     start = span.get("start")
     end = span.get("end")
@@ -220,14 +278,31 @@ def is_span_in_safe_path(span: dict, data: dict) -> bool:
     """Return True when a detected span is inside a filter-marked filesystem path."""
     start = span.get("start")
     end = span.get("end")
+    original = data.get("original") or ""
     if not isinstance(start, int) or not isinstance(end, int):
         return False
+    if original:
+        span_text = original[start:end]
+        start += len(span_text) - len(span_text.lstrip())
+        end -= len(span_text) - len(span_text.rstrip())
     for safe_range in data.get("safe_path_ranges", []):
         safe_start = safe_range.get("start")
         safe_end = safe_range.get("end")
         if isinstance(safe_start, int) and isinstance(safe_end, int):
             if safe_start <= start and end <= safe_end:
                 return True
+    if original and _span_in_trusted_local_path(original, start, end):
+        return True
+    return False
+
+
+def _span_in_trusted_local_path(original: str, start: int, end: int) -> bool:
+    for match in _LOCAL_PATH_CONTEXT_RE.finditer(original):
+        if not (match.start() <= start and end <= match.end()):
+            continue
+        loc = safe_location_result(match.group(0))
+        if loc["is_trusted_root"] and not loc["is_sensitive_file"]:
+            return True
     return False
 
 
@@ -239,6 +314,16 @@ def is_span_in_github_repo_context(span: dict, data: dict) -> bool:
 def is_span_in_benign_public_url_context(span: dict, data: dict) -> bool:
     """Return True when a detected span is part of a public URL without tokens."""
     return _span_in_context(span, data, _PUBLIC_URL_CONTEXT_RE, allow_sensitive_url=False)
+
+
+def is_span_in_private_ip_url_context(span: dict, data: dict) -> bool:
+    """Return True when a detected span is part of a private-IP URL without tokens.
+
+    RFC 1918 addresses (10.x, 172.16-31.x, 192.168.x) and localhost are not
+    PII; the NLP model tags them as private_url. Sensitive query parameters
+    (tokens, keys, passwords) still block even on private IPs.
+    """
+    return _span_in_context(span, data, _PRIVATE_IP_URL_CONTEXT_RE, allow_sensitive_url=False)
 
 
 def _span_in_context(
@@ -269,8 +354,10 @@ def has_high_risk_spans(data: dict, min_score: float = 0.7) -> bool:
     return any(
         s.get("entity_group") in _HIGH_RISK_GROUPS
         and s.get("score", 0) >= min_score
+        and not is_span_in_safe_path(s, data)
         and not is_span_in_github_repo_context(s, data)
         and not is_span_in_benign_public_url_context(s, data)
+        and not is_benign_account_number_span(s)
         for s in data.get("spans", [])
     )
 
@@ -283,6 +370,7 @@ def has_redactable_pii(data: dict, text: str = "", min_score: float = 0.7) -> bo
         and not is_span_in_safe_path(s, data)
         and not is_span_in_github_repo_context(s, data)
         and not is_span_in_benign_public_url_context(s, data)
+        and not is_span_in_private_ip_url_context(s, data)
         and not is_benign_address_span(s, data)
         for s in data.get("spans", [])
     ) or has_address(text)
@@ -294,8 +382,15 @@ def has_low_risk_pii(data: dict, min_score: float = 0.7) -> bool:
         s.get("entity_group") in _LOW_RISK_GROUPS
         and s.get("score", 0) >= min_score
         and not is_span_in_safe_path(s, data)
+        and not is_benign_low_risk_span(s)
         for s in data.get("spans", [])
     )
+
+
+def is_benign_low_risk_span(span: dict) -> bool:
+    """Return True for pronoun/contraction artifacts misclassified as names."""
+    word = (span.get("word") or "").strip().lower()
+    return span.get("entity_group") == "private_person" and word in _BENIGN_LOW_RISK_WORDS
 
 
 def has_real_secrets(data: dict, min_score: float = 0.7) -> bool:
@@ -304,6 +399,10 @@ def has_real_secrets(data: dict, min_score: float = 0.7) -> bool:
         if s.get("entity_group") not in _HIGH_RISK_GROUPS:
             continue
         if s.get("score", 0) < min_score:
+            continue
+        if is_span_in_safe_path(s, data):
+            continue
+        if is_benign_account_number_span(s):
             continue
         if _GIT_SHA_RE.fullmatch(s.get("word", "").strip()):
             continue
@@ -320,6 +419,7 @@ def low_risk_words(data: dict, min_score: float = 0.7) -> list[str]:
             s.get("entity_group") in _LOW_RISK_GROUPS
             and s.get("score", 0) >= min_score
             and not is_span_in_safe_path(s, data)
+            and not is_benign_low_risk_span(s)
         ):
             word = s.get("word", "").strip()
             if word and word not in seen:
@@ -330,10 +430,12 @@ def low_risk_words(data: dict, min_score: float = 0.7) -> list[str]:
 
 # ── Composition: classify() ──────────────────────────────────────────────────
 
-def classify(text: str, filter_result: dict | None = None) -> RiskLevel:
+def classify(text: str, filter_result: dict | None = None, scanners: dict | None = None) -> RiskLevel:
     """Compose deterministic patterns + model spans into a final risk level.
 
     Deterministic patterns are checked first and always win for High risk.
+    If ``scanners`` is provided, per-detector findings are recorded under
+    their canonical keys (``"secrets"`` for credential findings).
     """
     level = RiskLevel.None_
 
@@ -344,6 +446,18 @@ def classify(text: str, filter_result: dict | None = None) -> RiskLevel:
         level = max_risk(level, RiskLevel.High)
     if has_credential_url(text):
         level = max_risk(level, RiskLevel.High)
+
+    # detect-secrets credential scan (local, in-process, never sent over the wire).
+    secret_findings = scan_secrets(text or "")
+    if secret_findings:
+        level = max_risk(level, RiskLevel.High)
+        if scanners is not None:
+            scanners["secrets"] = {
+                "findings": [
+                    {"type": f.type, "line_index": f.line_index}
+                    for f in secret_findings
+                ],
+            }
 
     # Model span analysis (if filter result available)
     if filter_result is not None:

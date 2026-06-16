@@ -8,6 +8,7 @@ import shlex
 import shutil
 import subprocess
 import time
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -24,12 +25,32 @@ from .hook_models import (
 )
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-UVICORN = REPO_ROOT / ".venv/bin/uvicorn"
-SYSTEMD_UNIT_NAME = "privacy-filter.service"
-SYSTEMD_USER_UNIT_PATH = Path.home() / ".config" / "systemd" / "user" / SYSTEMD_UNIT_NAME
+FILTER_CONFIG_PATH = Path.home() / ".config" / "privacy-filter" / "config.json"
+DEFAULT_FILTER_HOST = "http://localhost:8005"
 
-HEALTH_URL = "http://localhost:8005/health"
-FILTER_URL = "http://localhost:8005/filter"
+
+def _load_filter_host() -> str:
+    host = os.environ.get("PRIVACY_FILTER_HOST")
+    if host:
+        return host.rstrip("/")
+
+    try:
+        raw_config = FILTER_CONFIG_PATH.read_text(encoding="utf-8")
+        config = json.loads(raw_config)
+    except FileNotFoundError:
+        return DEFAULT_FILTER_HOST
+    except (OSError, json.JSONDecodeError, TypeError):
+        return DEFAULT_FILTER_HOST
+
+    configured_host = config.get("filter_host") if isinstance(config, dict) else None
+    if isinstance(configured_host, str) and configured_host.strip():
+        return configured_host.strip().rstrip("/")
+    return DEFAULT_FILTER_HOST
+
+
+_FILTER_HOST = _load_filter_host()
+HEALTH_URL = f"{_FILTER_HOST}/health"
+FILTER_URL = f"{_FILTER_HOST}/filter"
 
 # Try to import requests-unixsocket for UDS support
 try:
@@ -37,8 +58,6 @@ try:
     _HAS_UDS = True
 except ImportError:
     _HAS_UDS = False
-LOG_PATH = Path("/tmp/privacy-filter.log")
-START_LOCK_PATH = Path("/tmp/privacy-filter-start.lock")
 OPENCLAW_LOCK_PATH = Path("/tmp/openclaw-agent.lock")
 AUDIT_LOG_PATH = Path("/tmp/privacy-hook-decisions.jsonl")
 SESSION_ID_RE = re.compile(r"\b[a-f0-9]{8,}(?:-[a-f0-9]{4,}){1,}\b", re.IGNORECASE)
@@ -55,13 +74,17 @@ HIGH_RISK_ENTITY_GROUPS = {"secret", "account_number"}
 NON_SENSITIVE_ENTITY_GROUPS = {"private_date"}
 
 # CRUD classification sets for pre-bash gate
-# "read" commands output data that Claude sees → must be scanned
+# "read" commands output data that the agent sees → must be scanned
 # "write"/"execute" commands don't expose pre-existing data via stdout → skip scan
 _CRUD_READ_COMMANDS = frozenset({
     "cat", "head", "tail", "grep", "rg", "ag", "awk",
     "jq", "less", "more", "xxd", "strings", "file",
-    "wc", "diff", "cut", "sort", "uniq", "curl", "wget",
-    "bat", "fd",
+    "wc", "nl", "paste", "comm", "join",
+    "diff", "cut", "sort", "uniq", "curl", "wget",
+    "base64", "base32", "od", "hexdump", "openssl", "xargs", "tar", "zip",
+    "gzip", "bzip2", "xz", "zstd", "dd",
+    "bat", "fd", "tac", "fold", "pr",
+    "env", "printenv",
 })
 _CRUD_WRITE_COMMANDS = frozenset({
     "touch", "mkdir", "rmdir", "rm", "unlink", "mv", "cp",
@@ -92,9 +115,9 @@ OPENCLAW_COMMANDS = (
     ("openclaw", "sessions"),
 )
 
-OPENCLAW_WSL_BIN = Path.home() / ".npm-global" / "bin" / "openclaw"
+OPENCLAW_BIN = shutil.which("openclaw") or "openclaw"
 OPENCLAW_DEFAULT = LocalAgentConfig(
-    command=[str(OPENCLAW_WSL_BIN), "agent", "--agent", "main"],
+    command=[OPENCLAW_BIN, "agent", "--agent", "main"],
     message_flag="--message",
     use_json=True,
     timeout=120,
@@ -135,52 +158,12 @@ def audit_decision(
 
 
 def ensure_server() -> bool:
+    """Check that the remote privacy filter service is reachable."""
     try:
         requests.get(HEALTH_URL, timeout=5).raise_for_status()
         return True
     except Exception:
-        pass
-
-    with START_LOCK_PATH.open("w", encoding="utf-8") as lock_file:
-        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
-        try:
-            requests.get(HEALTH_URL, timeout=5).raise_for_status()
-            return True
-        except Exception:
-            pass
-
-        started = False
-        if shutil.which("systemctl") and SYSTEMD_USER_UNIT_PATH.exists():
-            try:
-                subprocess.run(
-                    ["systemctl", "--user", "start", SYSTEMD_UNIT_NAME],
-                    check=True,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                )
-                started = True
-            except Exception:
-                started = False
-
-        if not started:
-            with LOG_PATH.open("ab") as log_file:
-                subprocess.Popen(
-                    [str(UVICORN), "privacy_router.main:app", "--host", "127.0.0.1", "--port", "8005"],
-                    cwd=REPO_ROOT,
-                    stdout=log_file,
-                    stderr=subprocess.STDOUT,
-                    start_new_session=True,
-                )
-
-        for _ in range(30):
-            time.sleep(1)
-            try:
-                requests.get(HEALTH_URL, timeout=5).raise_for_status()
-                return True
-            except Exception:
-                continue
-
-    return False
+        return False
 
 
 def scan_text(text: str, *, mask: str = "[REDACTED]") -> FilterScanResult:
@@ -218,7 +201,15 @@ def should_skip_prompt_scan(prompt: str) -> bool:
     if not any(resume_markers):
         return False
 
-    return bool(SESSION_ID_RE.search(stripped) or "session id" in lowered)
+    if not (SESSION_ID_RE.search(stripped) or "session id" in lowered):
+        return False
+
+    # Reject prompts with shell operators or suspicious content after the
+    # session ID — prevents injection like "resume <id> && cat .env".
+    if any(op in stripped for op in ("&&", "||", ";", "|", ">", "<")):
+        return False
+
+    return True
 
 
 def is_openclaw_control_command(command: str) -> bool:
@@ -238,6 +229,536 @@ def _tokenize_command(command: str) -> list[str]:
         return command.strip().split()
 
 
+def _token_basename(token: str) -> str:
+    return Path(token).name
+
+
+_LEADING_ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+_SHELL_WRAPPERS = frozenset({"sh", "bash", "zsh", "dash", "ash", "ksh"})
+_PRIVILEGE_WRAPPERS = frozenset({"sudo", "doas", "runuser", "su", "chroot", "setpriv"})
+_SUDO_VALUE_OPTIONS = frozenset({
+    "-u", "--user",
+    "-g", "--group",
+    "-h", "--host",
+    "-p", "--prompt",
+    "-C", "--close-from",
+    "-T", "--command-timeout",
+    "-D", "--chdir",
+})
+_DOAS_VALUE_OPTIONS = frozenset({"-u", "-C"})
+_RUNUSER_VALUE_OPTIONS = frozenset({"-u", "--user", "-g", "--group", "-G", "--supp-group", "-s", "--shell"})
+_SU_VALUE_OPTIONS = frozenset({"-s", "--shell", "-P", "--pty", "-g", "--group", "-G", "--supp-group"})
+_CHROOT_VALUE_OPTIONS = frozenset({"--userspec", "--groups"})
+_SETPRIV_VALUE_OPTIONS = frozenset({
+    "--reuid", "--regid", "--ruid", "--euid", "--rgid", "--egid",
+    "--groups", "--inh-caps", "--ambient-caps",
+    "--bounding-set", "--securebits", "--selinux-label", "--apparmor-profile",
+})
+_SETPRIV_BOOLEAN_OPTIONS = frozenset({"--clear-groups", "--keep-groups", "--init-groups", "--no-new-privs"})
+_MAX_SURFACE_DEPTH = 6
+
+
+@dataclass(frozen=True)
+class _ExecutionModifierSpec:
+    value_options: frozenset[str] = field(default_factory=frozenset)
+    boolean_options: frozenset[str] = field(default_factory=frozenset)
+    value_prefixes: tuple[str, ...] = ()
+    boolean_prefixes: tuple[str, ...] = ()
+    command_value_options: frozenset[str] = field(default_factory=frozenset)
+    command_value_prefixes: tuple[str, ...] = ()
+    shell_command_options: frozenset[str] = field(default_factory=frozenset)
+    no_command_options: frozenset[str] = field(default_factory=frozenset)
+    positional_before_command: int = 0
+
+
+_EXECUTION_MODIFIER_SPECS: dict[str, _ExecutionModifierSpec] = {
+    "timeout": _ExecutionModifierSpec(
+        value_options=frozenset({"-k", "--kill-after", "-s", "--signal"}),
+        value_prefixes=("-k", "-s", "--kill-after=", "--signal="),
+        boolean_options=frozenset({"-f", "--foreground", "-p", "--preserve-status", "-v", "--verbose"}),
+        positional_before_command=1,
+    ),
+    "nice": _ExecutionModifierSpec(
+        value_options=frozenset({"-n", "--adjustment"}),
+        value_prefixes=("-n", "--adjustment="),
+    ),
+    "stdbuf": _ExecutionModifierSpec(
+        value_prefixes=("-i", "-o", "-e", "--input=", "--output=", "--error="),
+    ),
+    "nohup": _ExecutionModifierSpec(),
+    "command": _ExecutionModifierSpec(
+        boolean_options=frozenset({"-p"}),
+        no_command_options=frozenset({"-v", "-V"}),
+    ),
+    "exec": _ExecutionModifierSpec(
+        value_options=frozenset({"-a"}),
+        boolean_options=frozenset({"-c", "-l"}),
+    ),
+    "time": _ExecutionModifierSpec(
+        value_options=frozenset({"-f", "--format", "-o", "--output"}),
+        value_prefixes=("--format=", "--output="),
+        boolean_options=frozenset({"-p", "-v"}),
+    ),
+    "setsid": _ExecutionModifierSpec(
+        boolean_options=frozenset({"-c", "--ctty", "-f", "--fork", "-w", "--wait"}),
+    ),
+    "flock": _ExecutionModifierSpec(
+        value_options=frozenset({"-E", "--conflict-exit-code", "-w", "--wait", "--timeout"}),
+        value_prefixes=("-E", "-w", "--conflict-exit-code=", "--wait=", "--timeout="),
+        boolean_options=frozenset({
+            "-e", "-x", "--exclusive", "-s", "--shared", "-n", "--nonblock",
+            "-u", "--unlock", "-o", "--close", "-F", "--no-fork", "--verbose",
+        }),
+        shell_command_options=frozenset({"-c", "--command"}),
+        positional_before_command=1,
+    ),
+    "taskset": _ExecutionModifierSpec(
+        boolean_options=frozenset({"-a", "--all-tasks", "-c", "--cpu-list"}),
+        no_command_options=frozenset({"-p", "--pid"}),
+        positional_before_command=1,
+    ),
+    "numactl": _ExecutionModifierSpec(
+        value_options=frozenset({
+            "-C", "--physcpubind", "-N", "--cpunodebind", "-m", "--membind",
+            "-i", "--interleave", "-p", "--preferred", "-P", "--preferred-many",
+            "--weighted-interleave", "--preferred-many",
+        }),
+        value_prefixes=(
+            "-C", "-N", "-m", "-i", "-p", "-P",
+            "--physcpubind=", "--cpunodebind=", "--membind=", "--interleave=",
+            "--preferred=", "--preferred-many=", "--weighted-interleave=",
+        ),
+        boolean_options=frozenset({"-l", "--localalloc", "-b", "--balancing", "--all", "--strict"}),
+        no_command_options=frozenset({"-s", "--show", "-H", "--hardware"}),
+    ),
+    "daemonize": _ExecutionModifierSpec(
+        value_options=frozenset({
+            "-a", "--append", "-c", "--chdir", "-e", "--errlog", "-o", "--output",
+            "-p", "--pidfile", "-l", "--lockfile", "-u", "--user", "-E", "--env",
+        }),
+        value_prefixes=(
+            "-a", "-c", "-e", "-o", "-p", "-l", "-u", "-E",
+            "--append=", "--chdir=", "--errlog=", "--output=", "--pidfile=",
+            "--lockfile=", "--user=", "--env=",
+        ),
+        boolean_options=frozenset({"-v", "--verbose", "-h", "--help"}),
+    ),
+    "start-stop-daemon": _ExecutionModifierSpec(
+        value_options=frozenset({
+            "--pidfile", "--name", "--user", "--group", "--chuid", "--chroot",
+            "--chdir", "--nicelevel", "--iosched", "--procsched", "--retry",
+            "--umask", "--output", "--make-pidfile", "-p", "-n", "-u", "-g",
+            "-c", "-r", "-d", "-N", "-I", "-P", "-R", "-k", "-O", "-m",
+        }),
+        value_prefixes=(
+            "--pidfile=", "--name=", "--user=", "--group=", "--chuid=",
+            "--chroot=", "--chdir=", "--nicelevel=", "--iosched=",
+            "--procsched=", "--retry=", "--umask=", "--output=",
+        ),
+        boolean_options=frozenset({
+            "--start", "--background", "--notify-await", "--remove-pidfile",
+            "--verbose", "--quiet", "--oknodo", "--test", "--help",
+            "-S", "-b", "-v", "-q", "-o", "-t",
+        }),
+        command_value_options=frozenset({"--exec", "-x"}),
+        command_value_prefixes=("--exec=", "-x"),
+        no_command_options=frozenset({"--stop", "--status", "--version", "-K", "-T", "-V"}),
+    ),
+    "envdir": _ExecutionModifierSpec(positional_before_command=1),
+    "setuidgid": _ExecutionModifierSpec(positional_before_command=1),
+    "envuidgid": _ExecutionModifierSpec(positional_before_command=1),
+    "softlimit": _ExecutionModifierSpec(
+        value_options=frozenset({
+            "-m", "-d", "-s", "-l", "-a", "-o", "-p", "-f", "-c", "-r", "-t",
+        }),
+        value_prefixes=("-m", "-d", "-s", "-l", "-a", "-o", "-p", "-f", "-c", "-r", "-t"),
+    ),
+    "chpst": _ExecutionModifierSpec(
+        value_options=frozenset({
+            "-u", "-U", "-e", "-/", "-n", "-l", "-L", "-m", "-d", "-o", "-p", "-f", "-c", "-r", "-t", "-b",
+        }),
+        value_prefixes=("-u", "-U", "-e", "-/", "-n", "-l", "-L", "-m", "-d", "-o", "-p", "-f", "-c", "-r", "-t", "-b"),
+        boolean_options=frozenset({"-P", "-0", "-1", "-2"}),
+    ),
+    "s6-setuidgid": _ExecutionModifierSpec(positional_before_command=1),
+    "s6-envdir": _ExecutionModifierSpec(
+        boolean_options=frozenset({"-i", "-I", "-n", "-f"}),
+        positional_before_command=1,
+    ),
+    "setlock": _ExecutionModifierSpec(
+        boolean_options=frozenset({"-n", "-N", "-x", "-X"}),
+        positional_before_command=1,
+    ),
+    "pgrphack": _ExecutionModifierSpec(),
+    "systemd-run": _ExecutionModifierSpec(
+        value_options=frozenset({
+            "--unit", "--property", "-p", "--description", "--slice", "--slice-inherit",
+            "--service-type", "--uid", "--gid", "--nice", "--working-directory",
+            "--same-dir", "--machine", "--host", "--setenv", "-E", "--timer-property",
+            "--on-active", "--on-boot", "--on-startup", "--on-unit-active",
+            "--on-unit-inactive", "--on-calendar", "--path-property", "--socket-property",
+            "--pty-late", "--collect", "--expand-environment",
+        }),
+        value_prefixes=(
+            "--unit=", "--property=", "-p", "--description=", "--slice=",
+            "--slice-inherit=", "--service-type=", "--uid=", "--gid=", "--nice=",
+            "--working-directory=", "--same-dir=", "--machine=", "--host=",
+            "--setenv=", "-E", "--timer-property=", "--on-active=", "--on-boot=",
+            "--on-startup=", "--on-unit-active=", "--on-unit-inactive=",
+            "--on-calendar=", "--path-property=", "--socket-property=",
+            "--pty-late=", "--collect=", "--expand-environment=",
+        ),
+        boolean_options=frozenset({
+            "--scope", "--user", "--system", "--send-sighup", "--remain-after-exit",
+            "--no-block", "--wait", "--pipe", "--pty", "-t", "-q", "--quiet",
+            "-G", "--collect", "--shell",
+        }),
+        no_command_options=frozenset({"--help", "-h", "--version"}),
+    ),
+}
+_EXECUTION_MODIFIERS = frozenset(_EXECUTION_MODIFIER_SPECS)
+
+
+def _command_from_tokens(tokens: list[str]) -> str:
+    return shlex.join(tokens)
+
+
+def _strip_leading_assignments(tokens: list[str]) -> list[str]:
+    i = 0
+    while i < len(tokens) and _LEADING_ASSIGNMENT_RE.match(tokens[i]):
+        i += 1
+    return tokens[i:]
+
+
+def _env_split_command(tokens: list[str]) -> str | None:
+    i = 1
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok == "--":
+            return _command_from_tokens(tokens[i + 1:]) if i + 1 < len(tokens) else None
+        if tok in {"-i", "-", "--ignore-environment", "-0", "--null"}:
+            i += 1
+            continue
+        if tok in {"-S", "--split-string"} and i + 1 < len(tokens):
+            suffix = f" {_command_from_tokens(tokens[i + 2:])}" if i + 2 < len(tokens) else ""
+            return f"{tokens[i + 1]}{suffix}"
+        if tok.startswith("--split-string="):
+            suffix = f" {_command_from_tokens(tokens[i + 1:])}" if i + 1 < len(tokens) else ""
+            return f"{tok.split('=', 1)[1]}{suffix}"
+        if tok.startswith("-S") and len(tok) > 2:
+            suffix = f" {_command_from_tokens(tokens[i + 1:])}" if i + 1 < len(tokens) else ""
+            return f"{tok[2:]}{suffix}"
+        if tok in {"-u", "--unset", "-C", "--chdir"}:
+            i += 2
+            continue
+        if tok.startswith("--unset=") or tok.startswith("--chdir="):
+            i += 1
+            continue
+        if tok.startswith("-u") and len(tok) > 2:
+            i += 1
+            continue
+        if _LEADING_ASSIGNMENT_RE.match(tok):
+            i += 1
+            continue
+        return _command_from_tokens(tokens[i:])
+    return None
+
+
+def _shell_wrapped_command(tokens: list[str]) -> str | None:
+    if not tokens or _token_basename(tokens[0]) not in _SHELL_WRAPPERS:
+        return None
+    i = 1
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok == "--":
+            i += 1
+            continue
+        if tok.startswith("-") and "c" in tok[1:] and i + 1 < len(tokens):
+            return tokens[i + 1]
+        i += 1
+    return None
+
+
+def _privilege_wrapped_command(tokens: list[str]) -> str | None:
+    if not tokens or _token_basename(tokens[0]) not in _PRIVILEGE_WRAPPERS:
+        return None
+
+    wrapper = _token_basename(tokens[0])
+    if wrapper in {"su", "runuser"}:
+        for i, tok in enumerate(tokens[1:], start=1):
+            if tok in {"-c", "--command"} and i + 1 < len(tokens):
+                return tokens[i + 1]
+            if tok.startswith("--command="):
+                return tok.split("=", 1)[1]
+
+    if wrapper == "chroot":
+        i = 1
+        while i < len(tokens):
+            tok = tokens[i]
+            if tok == "--":
+                i += 1
+                break
+            if tok in _CHROOT_VALUE_OPTIONS:
+                i += 2
+                continue
+            if any(tok.startswith(f"{opt}=") for opt in _CHROOT_VALUE_OPTIONS):
+                i += 1
+                continue
+            if tok.startswith("-") and tok != "-":
+                i += 1
+                continue
+            i += 1  # NEWROOT
+            break
+        command_tokens = _strip_leading_assignments(tokens[i:])
+        return _command_from_tokens(command_tokens) if command_tokens else None
+
+    if wrapper == "sudo":
+        value_options = _SUDO_VALUE_OPTIONS
+    elif wrapper == "doas":
+        value_options = _DOAS_VALUE_OPTIONS
+    elif wrapper == "runuser":
+        value_options = _RUNUSER_VALUE_OPTIONS
+    elif wrapper == "setpriv":
+        value_options = _SETPRIV_VALUE_OPTIONS
+    else:
+        value_options = _SU_VALUE_OPTIONS
+
+    i = 1
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok == "--":
+            i += 1
+            break
+        if tok in value_options:
+            i += 2
+            continue
+        if any(tok.startswith(f"{opt}=") for opt in value_options if opt.startswith("--")):
+            i += 1
+            continue
+        if wrapper == "setpriv" and tok in _SETPRIV_BOOLEAN_OPTIONS:
+            i += 1
+            continue
+        if wrapper in {"su", "runuser"} and not tok.startswith("-"):
+            i += 1  # user name
+            continue
+        if tok.startswith("-") and tok != "-":
+            i += 1
+            continue
+        break
+
+    command_tokens = _strip_leading_assignments(tokens[i:])
+    return _command_from_tokens(command_tokens) if command_tokens else None
+
+
+def _execution_modifier_command(tokens: list[str]) -> str | None:
+    if not tokens or _token_basename(tokens[0]) not in _EXECUTION_MODIFIERS:
+        return None
+
+    wrapper = _token_basename(tokens[0])
+    spec = _EXECUTION_MODIFIER_SPECS[wrapper]
+    i = 1
+    command_from_option: list[str] | None = None
+
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok == "--":
+            i += 1
+            if command_from_option:
+                return _command_from_tokens(command_from_option + tokens[i:])
+            break
+        if tok in spec.no_command_options:
+            return None
+        if tok in spec.command_value_options and i + 1 < len(tokens):
+            command_from_option = [tokens[i + 1]]
+            i += 2
+            continue
+        command_value_option = next(
+            (opt for opt in spec.command_value_options if opt.startswith("--") and tok.startswith(f"{opt}=")),
+            None,
+        )
+        if command_value_option:
+            command_from_option = [tok.split("=", 1)[1]]
+            i += 1
+            continue
+        command_value_prefix = next(
+            (prefix for prefix in spec.command_value_prefixes if tok.startswith(prefix) and tok != prefix),
+            None,
+        )
+        if command_value_prefix:
+            command_from_option = [tok[len(command_value_prefix):]]
+            i += 1
+            continue
+        if tok in spec.shell_command_options and i + 1 < len(tokens):
+            return tokens[i + 1]
+        if any(tok.startswith(f"{opt}=") for opt in spec.shell_command_options if opt.startswith("--")):
+            return tok.split("=", 1)[1]
+        if tok in spec.value_options:
+            i += 2
+            continue
+        if any(tok.startswith(f"{opt}=") for opt in spec.value_options if opt.startswith("--")):
+            i += 1
+            continue
+        if any(tok.startswith(prefix) and tok != prefix for prefix in spec.value_prefixes):
+            i += 1
+            continue
+        if tok in spec.boolean_options:
+            i += 1
+            continue
+        if any(tok.startswith(prefix) and tok != prefix for prefix in spec.boolean_prefixes):
+            i += 1
+            continue
+        if tok.startswith("-") and tok != "-":
+            i += 1
+            continue
+        break
+
+    if command_from_option:
+        return _command_from_tokens(command_from_option + tokens[i:])
+
+    i += spec.positional_before_command
+
+    command_tokens = _strip_leading_assignments(tokens[i:])
+    return _command_from_tokens(command_tokens) if command_tokens else None
+
+
+def _fallback_surfaces_at_depth_limit(command: str) -> list[str]:
+    surfaces = [command]
+    for part in _split_compound_command(command):
+        tokens = _tokenize_command(part)
+        for i, tok in enumerate(tokens):
+            if _token_basename(tok) in _CRUD_READ_COMMANDS:
+                surfaces.append(_command_from_tokens(tokens[i:]))
+                break
+    return surfaces
+
+
+def expand_execution_surfaces(command: str, *, _depth: int = 0) -> list[str]:
+    """Expand wrappers/env/assignments/shell compounds into executable commands.
+
+    The result is a conservative model of commands that can expose output to
+    the agent. It is not a full shell parser; it normalizes common execution
+    surfaces before command-specific policy checks.
+    """
+    if _depth >= _MAX_SURFACE_DEPTH:
+        return _fallback_surfaces_at_depth_limit(command)
+
+    surfaces: list[str] = []
+    wrappers = {
+        item.strip()
+        for item in os.environ.get("PRIVACY_COMMAND_WRAPPERS", "").split(",")
+        if item.strip()
+    }
+
+    for part in _split_compound_command(command):
+        tokens = _tokenize_command(part)
+        if not tokens:
+            continue
+
+        while tokens and _token_basename(tokens[0]) in wrappers:
+            tokens = tokens[1:]
+
+        tokens = _strip_leading_assignments(tokens)
+        if not tokens:
+            continue
+
+        if _token_basename(tokens[0]) == "env":
+            env_command = _env_split_command(tokens)
+            if env_command:
+                surfaces.extend(expand_execution_surfaces(env_command, _depth=_depth + 1))
+            continue
+
+        shell_command = _shell_wrapped_command(tokens)
+        if shell_command:
+            surfaces.extend(expand_execution_surfaces(shell_command, _depth=_depth + 1))
+            continue
+
+        privilege_command = _privilege_wrapped_command(tokens)
+        if privilege_command:
+            surfaces.extend(expand_execution_surfaces(privilege_command, _depth=_depth + 1))
+            continue
+
+        modifier_command = _execution_modifier_command(tokens)
+        if modifier_command:
+            surfaces.extend(expand_execution_surfaces(modifier_command, _depth=_depth + 1))
+            continue
+
+        surfaces.append(_command_from_tokens(tokens))
+
+    return surfaces or [command]
+
+
+def _unwrap_env_tokens(tokens: list[str]) -> list[str]:
+    if not tokens or _token_basename(tokens[0]) != "env":
+        return _strip_leading_assignments(tokens)
+    env_command = _env_split_command(tokens)
+    return _normalized_command_tokens(env_command) if env_command else tokens
+
+
+_SHELL_CHAIN_RE = re.compile(r"\s*(?:&&|\|\||[;|])\s*")
+
+
+def _split_compound_command(command: str) -> list[str]:
+    """Split a compound shell command into individual sub-commands.
+
+    Handles: && (and-then), || (or-else), ; (sequence), | (pipe).
+    Respects single and double quoted strings — operators inside quotes
+    are not treated as separators.
+
+    Returns a list of sub-command strings. For simple commands, returns
+    a single-element list.
+    """
+    parts: list[str] = []
+    current: list[str] = []
+    in_single = False
+    in_double = False
+    i = 0
+    s = command
+
+    while i < len(s):
+        ch = s[i]
+
+        # Track quote state
+        if ch == "'" and not in_double:
+            in_single = not in_single
+            current.append(ch)
+            i += 1
+        elif ch == '"' and not in_single:
+            in_double = not in_double
+            current.append(ch)
+            i += 1
+        elif ch == '\\' and i + 1 < len(s):
+            current.append(ch)
+            current.append(s[i + 1])
+            i += 2
+        elif not in_single and not in_double:
+            # Check for shell operators (longest match first)
+            if s[i:i+2] in ("&&", "||"):
+                part = "".join(current).strip()
+                if part:
+                    parts.append(part)
+                current = []
+                i += 2
+            elif ch in (";", "|"):
+                part = "".join(current).strip()
+                if part:
+                    parts.append(part)
+                current = []
+                i += 1
+            else:
+                current.append(ch)
+                i += 1
+        else:
+            current.append(ch)
+            i += 1
+
+    # Don't forget the last part
+    part = "".join(current).strip()
+    if part:
+        parts.append(part)
+
+    return parts
+
+
 def _normalized_command_tokens(command: str) -> list[str]:
     tokens = _tokenize_command(command.strip())
     wrappers = {
@@ -245,16 +766,24 @@ def _normalized_command_tokens(command: str) -> list[str]:
         for item in os.environ.get("PRIVACY_COMMAND_WRAPPERS", "").split(",")
         if item.strip()
     }
-    while tokens and tokens[0] in wrappers:
+    while tokens and _token_basename(tokens[0]) in wrappers:
         tokens = tokens[1:]
-    if len(tokens) >= 3 and tokens[0] in {"bash", "sh"} and tokens[1] in {"-c", "-lc"}:
-        return _normalized_command_tokens(tokens[2])
+    tokens = _unwrap_env_tokens(tokens)
+    shell_command = _shell_wrapped_command(tokens)
+    if shell_command:
+        return _normalized_command_tokens(shell_command)
+    privilege_command = _privilege_wrapped_command(tokens)
+    if privilege_command:
+        return _normalized_command_tokens(privilege_command)
+    modifier_command = _execution_modifier_command(tokens)
+    if modifier_command:
+        return _normalized_command_tokens(modifier_command)
     return tokens
 
 
 def _command_name(command: str) -> str:
     tokens = _normalized_command_tokens(command)
-    return tokens[0] if tokens else ""
+    return _token_basename(tokens[0]) if tokens else ""
 
 
 def _is_bounded_read(command: str) -> bool:
@@ -266,19 +795,124 @@ def _is_native_read(command: str) -> bool:
 
 
 def _is_verification_command(command: str) -> bool:
+    """Check if the command is a verification/testing command.
+
+    For compound commands, returns True only if ALL sub-commands are verification.
+    """
+    sub_commands = _split_compound_command(command)
+    if not sub_commands:
+        return False
+    return all(_is_single_verification_command(sub) for sub in sub_commands)
+
+
+def _is_single_verification_command(command: str) -> bool:
     tokens = _normalized_command_tokens(command)
-    if any(token in VERIFICATION_COMMANDS for token in tokens):
+    if not tokens:
+        return False
+    cmd = _token_basename(tokens[0])
+    if cmd in VERIFICATION_COMMANDS:
         return True
-    lowered = command.lower()
-    return any(token in lowered for token in VERIFICATION_COMMANDS)
+    # Handle `python -m pytest`, `python -m unittest`, etc.
+    if cmd in ("python", "python3") and len(tokens) >= 3 and tokens[1] == "-m":
+        return tokens[2] in VERIFICATION_COMMANDS
+    return False
+
+
+_SECRET_SEARCH_RE = re.compile(
+    r"(?<![-/])\b(secrets?|tokens?|passwords?|apikeys?|api_keys?)\b",
+    re.IGNORECASE,
+)
+
+# Flags for rg that consume the next token as their value (not a pattern).
+_RG_VALUE_FLAGS = frozenset({
+    "-e", "--regexp", "-f", "--file", "-g", "--glob", "--iglob",
+    "-t", "--type", "-T", "--type-not", "--type-add", "--type-clear",
+    "-m", "--max-count", "--max-depth", "--max-filesize",
+    "-A", "--after-context", "-B", "--before-context", "-C", "--context",
+    "-j", "--threads", "--color", "--colors", "--encoding", "-E",
+    "--path-separator", "--sort", "--sortr", "-r", "--replace",
+    "--field-match-separator", "--field-context-separator",
+    "--pre", "--pre-glob",
+})
+
+
+def _extract_rg_pattern(command: str) -> str | None:
+    """Extract the search PATTERN from an rg command, ignoring flags and paths.
+
+    Returns the first positional argument (the pattern) or None if
+    the command structure cannot be determined. Does NOT extract patterns
+    from -e/--regexp flags (handled separately in _is_secret_search).
+    """
+    tokens = _normalized_command_tokens(command)
+    if not tokens or tokens[0] != "rg":
+        return None
+    i = 1
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok == "--":
+            # Everything after -- is literal; next token is pattern
+            return tokens[i + 1] if i + 1 < len(tokens) else None
+        if tok.startswith("-"):
+            # Check if this flag consumes the next token
+            if tok in _RG_VALUE_FLAGS:
+                i += 2  # skip flag + its value
+            elif "=" in tok:
+                i += 1  # --flag=value, single token
+            else:
+                i += 1  # boolean flag
+        else:
+            # First non-flag token is the pattern
+            return tok
+    return None
+
+
+def _extract_rg_e_patterns(command: str) -> list[str]:
+    """Extract patterns provided via -e/--regexp flags."""
+    tokens = _normalized_command_tokens(command)
+    if not tokens or tokens[0] != "rg":
+        return []
+    patterns = []
+    i = 1
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok in ("-e", "--regexp") and i + 1 < len(tokens):
+            patterns.append(tokens[i + 1])
+            i += 2
+        elif tok.startswith("-"):
+            if tok in _RG_VALUE_FLAGS:
+                i += 2
+            elif "=" in tok:
+                i += 1
+            else:
+                i += 1
+        else:
+            i += 1
+    return patterns
 
 
 def _is_secret_search(command: str) -> bool:
-    lowered = command.lower()
-    return _command_name(command) == "rg" and any(
-        token in lowered
-        for token in ("secret", "token", "password", "apikey", "api_key")
-    )
+    """Check if any sub-command in the chain is an rg secret search."""
+    for sub_cmd in _split_compound_command(command):
+        if _is_single_secret_search(sub_cmd):
+            return True
+    return False
+
+
+def _is_single_secret_search(command: str) -> bool:
+    if _command_name(command) != "rg":
+        return False
+    # Check positional pattern argument
+    pattern = _extract_rg_pattern(command)
+    if pattern is not None and _SECRET_SEARCH_RE.search(pattern):
+        return True
+    # Check -e/--regexp flag values
+    for e_pattern in _extract_rg_e_patterns(command):
+        if _SECRET_SEARCH_RE.search(e_pattern):
+            return True
+    # If we couldn't extract any pattern, check conservatively
+    if pattern is None and not _extract_rg_e_patterns(command):
+        return bool(_SECRET_SEARCH_RE.search(command))
+    return False
 
 
 def _is_trusted_command_path(command: str) -> bool:
@@ -294,15 +928,35 @@ def classify_crud_operation(command: str) -> str:
       "execute" — command runs code or a build tool (no direct data read)
       "unknown" — cannot be classified; treated conservatively as "read"
 
-    ``sed -i`` is "write" (in-place edit, output not returned to Claude).
-    ``sed`` without ``-i`` is "read" (stream output is returned to Claude).
+    For compound commands (&&, ||, ;, |), returns the most sensitive
+    classification: read > unknown > execute > write.
+
+    ``sed -i`` is "write" (in-place edit, output not returned to the agent).
+    ``sed`` without ``-i`` is "read" (stream output is returned to the agent).
     A bare ``bash -c`` or ``python -c`` that isn't further unwrapped is "unknown".
     """
+    surfaces = expand_execution_surfaces(command)
+    if not surfaces:
+        return "unknown"
+
+    priority = {"read": 3, "unknown": 2, "execute": 1, "write": 0}
+    best = "write"
+    for surface in surfaces:
+        result = _classify_single_crud(surface)
+        if priority.get(result, 0) > priority.get(best, 0):
+            best = result
+        if best == "read":
+            break
+    return best
+
+
+def _classify_single_crud(command: str) -> str:
+    """Classify a single (non-compound) command into a CRUD category."""
     tokens = _normalized_command_tokens(command)
     if not tokens:
         return "unknown"
 
-    cmd = tokens[0]
+    cmd = _token_basename(tokens[0])
 
     # sed special-case: -i flag makes it an in-place write, not a read
     if cmd == "sed":
@@ -467,13 +1121,26 @@ def classify_bash_policy(
         )
 
     if _is_bounded_read(command):
-        return PolicyDecision(
-            action=HookAction.HANDOFF,
-            matched_policy="bounded_source_inspection",
-            reason="Untrusted bounded source inspection should stay on the local private path.",
-            risk_level=RiskLevel.MEDIUM,
-            recommended_next_action="Route to local agent.",
-        )
+        # Only hand off bounded reads if they contain HIGH-risk entities.
+        # LOW-risk entities (emails, names) should be redacted.
+        if _has_high_risk_entity(scan):
+            return PolicyDecision(
+                action=HookAction.HANDOFF,
+                matched_policy="bounded_source_inspection",
+                reason="Untrusted bounded source inspection with high-risk entities should stay on the local private path.",
+                risk_level=RiskLevel.HIGH,
+                recommended_next_action="Route to local agent.",
+            )
+        else:
+            # Bounded reads with only LOW-risk sensitive content can be redacted
+            return PolicyDecision(
+                action=HookAction.REDACT,
+                matched_policy="bounded_source_inspection",
+                reason="Bounded source remains useful after automatic redaction of low-risk content.",
+                risk_level=RiskLevel.LOW,
+                recommended_next_action="Continue with redacted content.",
+                redacted_output=scan.redacted,
+            )
 
     return PolicyDecision(
         action=HookAction.REDACT,
@@ -602,9 +1269,6 @@ def _resolve_agent_command(command: list[str]) -> list[str]:
     executable = command[0]
     if Path(executable).name != "openclaw":
         return command
-
-    if OPENCLAW_WSL_BIN.exists():
-        return [str(OPENCLAW_WSL_BIN), *command[1:]]
 
     discovered = shutil.which("openclaw")
     if discovered:

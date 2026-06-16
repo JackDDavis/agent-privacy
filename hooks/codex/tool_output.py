@@ -20,7 +20,7 @@ from privacy_router.hook_runner import handle_tool_output  # noqa: E402
 def main() -> int:
     payload = json.load(sys.stdin)
     try:
-        result = handle_tool_output(payload)
+        result = handle_tool_output(payload, agent="codex")
     except Exception:
         result = {
             "continue": False,

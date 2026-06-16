@@ -1,37 +1,43 @@
-#!/home/jack/.venvs/shared-tools/bin/python
-"""Claude PreToolUse Bash hook — thin adapter delegating to pii_guard."""
+#!/usr/bin/env python3
+"""Claude PreToolUse Bash hook — delegates to privacy_router.hook_runner."""
 import json
+import os
 import sys
+from pathlib import Path
 
-from pii_guard.classifier import has_high_risk_spans
-from pii_guard.client import filter_text, TIMEOUT_FAST
+HOME_DIR = Path.home()
+REPO_DIR = Path(os.environ.get("PRIVACY_FILTER_REPO", HOME_DIR / "privacy-filter")).resolve()
+VENV_PYTHON = REPO_DIR / ".venv" / "bin" / "python"
+if VENV_PYTHON.exists() and Path(sys.executable) != VENV_PYTHON:
+    os.execv(str(VENV_PYTHON), [str(VENV_PYTHON), __file__, *sys.argv[1:]])
 
+if str(REPO_DIR) not in sys.path:
+    sys.path.insert(0, str(REPO_DIR))
 
-def _get_command(payload: dict) -> str:
-    tool_input = payload.get("tool_input") or {}
-    if isinstance(tool_input, dict):
-        return tool_input.get("command", "")
-    return str(tool_input)
+try:
+    from privacy_router.hook_runner import handle_pre_bash  # noqa: E402
+except Exception:  # pragma: no cover - import failure path is exercised by installed hooks
+    handle_pre_bash = None
 
 
 def main() -> int:
-    payload = json.load(sys.stdin)
-    command = _get_command(payload)
-    if not command:
+    try:
+        payload = json.load(sys.stdin)
+    except (json.JSONDecodeError, ValueError):
         return 0
 
-    data = filter_text(command, timeout=TIMEOUT_FAST)
-    if data is None:
-        return 0  # fail-open
+    try:
+        if handle_pre_bash is None:
+            raise RuntimeError("privacy_router unavailable")
+        result = handle_pre_bash(payload)
+    except Exception:
+        result = {
+            "decision": "block",
+            "reason": "[PII GUARD] Internal error -- blocked for safety.",
+        }
 
-    if has_high_risk_spans(data):
-        print(json.dumps({
-            "continue": False,
-            "stopReason": (
-                "[PII GUARD] Command contains sensitive content (secret or account number). "
-                "Remove the sensitive value and retry."
-            ),
-        }))
+    if result:
+        print(json.dumps(result))
     return 0
 
 

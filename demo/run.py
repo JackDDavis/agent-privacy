@@ -143,7 +143,7 @@ def _p_skip():
 
 @_s("Prompt", "REDACT — auto (email)",
     "Draft a reply to jane.doe@example.com about the Q3 budget review.",
-    "Email replaced before Claude sees the prompt.")
+    "Email replaced before the agent sees the prompt.")
 def _p_redact_auto():
     return handle_prompt({
         "prompt": "Draft a reply to jane.doe@example.com about the Q3 budget review."
@@ -180,7 +180,7 @@ def _p_explicit_allow():
 
 @_s("Prompt", "REDACT — [redact] explicit prefix",
     "[redact] Please contact sarah@acme.com or call 202-555-0147.",
-    "Both identifiers replaced; Claude sees the cleaned version.")
+    "Both identifiers replaced; the agent sees the cleaned version.")
 def _p_explicit_redact():
     return handle_prompt({
         "prompt": "[redact] Please contact sarah@acme.com or call 202-555-0147."
@@ -203,12 +203,12 @@ def _p_explicit_handoff():
 # ---------------------------------------------------------------------------
 
 @_s("Tool output", "SKIP — metadata command (ls)",
-    "ls -la /home/jack  →  output with username + timestamps",
+    "ls -la ~  →  output with username + timestamps",
     "First-token check fires before scan; no false-positive PII from ls.")
 def _t_metadata_skip():
     return handle_tool_output({
         "tool_name": "Bash",
-        "tool_input": {"command": "ls -la /home/jack"},
+        "tool_input": {"command": "ls -la ~"},
         "tool_response": (
             "total 48\n"
             "drwxr-xr-x 8 jack jack 4096 Apr 27 12:00 .\n"
@@ -250,7 +250,7 @@ def _t_trusted_path():
 
 @_s("Tool output", "REDACT — PII in file content (phone number)",
     "Read /tmp/contact.txt  →  file contains a phone number",
-    "Phone number replaced before result reaches Claude.")
+    "Phone number replaced before result reaches the agent.")
 def _t_redact_file():
     return handle_tool_output({
         "tool_name": "Read",
