@@ -50,6 +50,8 @@ Repo-level hook wrappers under `hooks/` are adapter glue to connect host hook ev
 
 ## Key conventions for this codebase
 
+- **Threat model is exfiltration-scoped** (see `.specify/memory/constitution.md`): scan tool output that surfaces the user's own local/private content (`shell_exec`, `file_read`, `mcp__*`, unknown tools) before it reaches a cloud model. Public inbound content (`web_fetch`, `web_search`) is out of scope for exfiltration — at most an injection concern — and is not required-to-scan.
+- **Keep coverage harness-generic**: do not depend on any specific MCP server/account (e.g. a particular email server); use `mcp__example__*` in fixtures. Unknown tools (incl. any `mcp__*`) default to scan (Read) so new MCP tools are covered by default.
 - Put reusable privacy logic in `agent-tools/pii-guard/pii_guard/` (or another shared module), not in host-specific adapters.
 - Keep adapters thin: parse hook payload, call shared helpers, emit host-specific response shape.
 - In shared code, do not hardcode workstation-specific paths (`$HOME`, Windows user profiles, distro-specific paths). Use `Path.home()`, env vars, or module-relative resolution.

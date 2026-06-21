@@ -24,7 +24,7 @@ and installs or renders host integration files for Claude Code and Codex.
 
 Options:
   --service                Install a user-level systemd service for the local filter server
-  --host <claude|codex|all|none>
+  --host <claude|codex|copilot|all|none>
                            Select which host configs to install or render (default: all)
   --backend <direct|openclaw|both|none>
                            Select which backend config examples to install (default: both)
@@ -143,7 +143,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 case "$HOST_MODE" in
-    claude|codex|all|none) ;;
+    claude|codex|copilot|all|none) ;;
     *)
         echo "Invalid --host value: $HOST_MODE" >&2
         usage >&2
@@ -221,6 +221,13 @@ case "$HOST_MODE" in
             "$GENERATED_DIR/codex-hooks.json" \
             "Codex"
         ;;
+    copilot)
+        install_host_config \
+            "$INSTALL_DIR/install/copilot/settings.json" \
+            "$HOME/.copilot/settings.json" \
+            "$GENERATED_DIR/copilot-settings.json" \
+            "Copilot CLI"
+        ;;
     all)
         install_host_config \
             "$INSTALL_DIR/install/claude/settings.json" \
@@ -232,6 +239,11 @@ case "$HOST_MODE" in
             "$HOME/.codex/hooks.json" \
             "$GENERATED_DIR/codex-hooks.json" \
             "Codex"
+        install_host_config \
+            "$INSTALL_DIR/install/copilot/settings.json" \
+            "$HOME/.copilot/settings.json" \
+            "$GENERATED_DIR/copilot-settings.json" \
+            "Copilot CLI"
         ;;
     none)
         echo "==> Skipping host config install"
