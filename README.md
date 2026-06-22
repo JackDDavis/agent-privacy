@@ -3,7 +3,7 @@
 
 > **⚠️ Experimental research project** — This is an active exploration of runtime privacy controls for AI agents. The architecture, APIs, and hook contracts are subject to change. Contributions and feedback are welcome, but expect rough edges.
 
-> Supported platforms: Linux ✅ · macOS ✅ · WSL on Windows ✅ · Windows native ❌ (planned in spec 006)
+> Supported platforms: Linux ✅ · macOS ✅ · WSL on Windows ✅ · Windows native ❌ (not yet supported)
 
 A privacy layer for AI agent runtimes (Codex, Claude Code, Copilot CLI) that combines a **local filter service** for NLP-based PII detection with **deterministic hook pipelines** that intercept prompts, command strings, and tool output — blocking or redacting sensitive content before it reaches the frontier model.
 
@@ -262,17 +262,7 @@ python -m pytest agent-tools/pii-guard/tests/ -m integration -v
 
 ## Current status
 
-The current implementation includes shared detector logic, thin installed adapters, post-tool replacement contracts, live hook probes, and adversarial shell-output regressions.
-See the project issues for current status and roadmap details.
-
-| Spec component | Status |
-|----------------|--------|
-| `pii_guard.audit` + JSONL log + CLI (US1) | ✅ Implemented + tested |
-| `pii_guard.secrets` + hook wiring (US2) | ✅ Implemented + tested |
-| `pii_guard.injection` client + post-bash banner (US3) | ✅ Client implemented; endpoint configurable |
-| Live post-tool contract probes | ✅ Claude `updatedToolOutput`, Copilot `modifiedResult`, Codex block feedback |
-| Adversarial command-output regressions | ✅ `/proc/<pid>/fd/1|2` and process substitution covered |
-| LiteLLM routing spike (US4) | ⬜ Separate workstream |
+The current implementation includes shared detector logic, thin installed adapters, post-tool replacement contracts, live hook probes, and adversarial shell-output regressions. See the project issues for current status and roadmap details.
 
 **Latest validation**: root suite `831 passed, 4 xfailed`; pii_guard suite `271 passed, 9 skipped`; Copilot hook suite `55 passed`.
 
