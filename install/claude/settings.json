@@ -14,7 +14,7 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "Read",
+        "matcher": "Bash|Read|Edit|Write|mcp__.*",
         "hooks": [
           {
             "type": "command",

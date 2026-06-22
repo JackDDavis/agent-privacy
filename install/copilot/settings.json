@@ -1,0 +1,64 @@
+{
+  "hooks": {
+    "userPromptSubmitted": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "bash": "<repo>/.copilot/hooks/pii_prompt_hook.py",
+            "timeoutSec": 180
+          }
+        ]
+      }
+    ],
+    "preToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "bash": "<repo>/.copilot/hooks/pii_pre_tool_hook.py",
+            "timeoutSec": 10
+          }
+        ]
+      },
+      {
+        "matcher": "bash",
+        "hooks": [
+          {
+            "type": "command",
+            "bash": "<repo>/.copilot/hooks/local_summarize_hook.py",
+            "timeoutSec": 180
+          },
+          {
+            "type": "command",
+            "bash": "<repo>/.copilot/hooks/pii_pre_bash_hook.py",
+            "timeoutSec": 180
+          }
+        ]
+      }
+    ],
+    "postToolUse": [
+      {
+        "matcher": "bash|view|edit|create|mcp__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "bash": "<repo>/.copilot/hooks/pii_post_bash_hook.py",
+            "timeoutSec": 180
+          }
+        ]
+      }
+    ],
+    "agentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "bash": "<repo>/.copilot/hooks/pii_agent_stop_hook.py",
+            "timeoutSec": 10
+          }
+        ]
+      }
+    ]
+  }
+}
