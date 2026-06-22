@@ -12,7 +12,7 @@ You can run with either backend alone, or with both enabled.
 - Linux ✅
 - macOS ✅
 - WSL on Windows ✅
-- Windows native ❌ (not yet supported; planned in spec 006)
+- Windows native ❌ (not yet supported; planned in future release)
 
 ## Prerequisites
 
