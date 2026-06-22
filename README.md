@@ -3,6 +3,8 @@
 
 > **⚠️ Experimental research project** — This is an active exploration of runtime privacy controls for AI agents. The architecture, APIs, and hook contracts are subject to change. Contributions and feedback are welcome, but expect rough edges.
 
+> Supported platforms: Linux ✅ · macOS ✅ · WSL on Windows ✅ · Windows native ❌ (planned in spec 006)
+
 A privacy layer for AI agent runtimes (Codex, Claude Code, Copilot CLI) that combines a **local filter service** for NLP-based PII detection with **deterministic hook pipelines** that intercept prompts, command strings, and tool output — blocking or redacting sensitive content before it reaches the frontier model.
 
 The system has two main components:
@@ -40,6 +42,8 @@ An audit log records every screening decision. An injection-detection client ban
 | Pre-tool / pending-PII deny | — | — | ✅ (flag-based, Copilot-only) |
 | Post-tool (output) | ✅ | ✅ Bash/Read; skips Edit/Write | ✅ |
 | Audit logging | ✅ | ✅ | ✅ (every hook invocation) |
+
+Cross-harness hook coverage parity is guarded by `agent-tools/pii-guard/tests/test_coverage_parity.py`.
 
 Copilot has an additional `pii_pre_tool_hook.py` that enforces a prompt-level PII finding into the next tool call. When the prompt hook blocks on PII it writes a flag to a temp file; the pre-tool hook reads and consumes that flag to deny the tool call — preventing the agent from proceeding in the same turn even if the user dismisses the prompt warning.
 
@@ -99,13 +103,16 @@ export PII_GUARD_FILTER_URL="http://your-inference-host:8005/filter"
 export PII_GUARD_OLLAMA_URL="http://your-inference-host:11434"
 ```
 
-Install the hooks and local config:
+Install the hooks and local config for Claude Code, Codex, or Copilot CLI:
 
 ```bash
 bash install.sh
+bash install.sh --host copilot
 ```
 
 See the [filter service notebook](notebooks/filter_service.ipynb) for an interactive walkthrough of the NLP pipeline, or [docs/installation.md](docs/installation.md) for production deployment.
+
+`install.sh` renders host config files for `claude`, `codex`, `copilot`, or `all`. The host hook directories under `~/.claude/`, `~/.codex/`, and `~/.copilot/` are repo-backed symlinks that you create after cloning.
 
 If these environment variables are unset, deterministic patterns still protect against obvious high-risk content; NLP-backed detection features degrade gracefully.
 
