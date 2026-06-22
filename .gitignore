@@ -55,6 +55,9 @@ build/
 .DS_Store
 Thumbs.db
 
+# Agent workspace instructions (machine-specific, not for public)
+.github/copilot-instructions.md
+
 # Misc
 .health_ok
 .claude/
