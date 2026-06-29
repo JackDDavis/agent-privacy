@@ -3,7 +3,9 @@
 # Install: copy to ~/.claude/hooks/ and register in ~/.claude/settings.json
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
+REPO_DIR="${PRIVACY_FILTER_REPO:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
+PYTHON="$REPO_DIR/.venv/bin/python"
+if [[ ! -x "$PYTHON" ]]; then PYTHON=python3; fi
 payload=$(cat)
-python3 -m privacy_router.hook_runner pre_bash "$payload"
+"$PYTHON" -m privacy_router.hook_runner pre_bash "$payload"
 exit 0

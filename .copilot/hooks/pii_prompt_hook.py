@@ -5,10 +5,20 @@ OVERRIDE: prefix prompt with "1:" to skip the PII check entirely.
 Fail-closed when /filter is unavailable; unexpected adapter errors still fail open.
 """
 import json
+import os
 import sys
 import tempfile
 import time
 from pathlib import Path
+
+_REPO_DIR = Path(os.environ.get("PRIVACY_FILTER_REPO", Path(__file__).resolve().parent.parent.parent)).resolve()
+_VENV_PYTHON = _REPO_DIR / ".venv" / "bin" / "python"
+if _VENV_PYTHON.exists() and Path(sys.executable) != _VENV_PYTHON:
+    os.execv(str(_VENV_PYTHON), [str(_VENV_PYTHON), __file__, *sys.argv[1:]])
+
+_PII_GUARD_ROOT = _REPO_DIR / "agent-tools" / "pii-guard"
+if str(_PII_GUARD_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PII_GUARD_ROOT))
 
 from pii_guard.classifier import (
     classify, RiskLevel,
