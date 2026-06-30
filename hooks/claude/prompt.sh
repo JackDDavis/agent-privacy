@@ -7,5 +7,5 @@ REPO_DIR="${PRIVACY_FILTER_REPO:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 PYTHON="$REPO_DIR/.venv/bin/python"
 if [[ ! -x "$PYTHON" ]]; then PYTHON=python3; fi
 payload=$(cat)
-"$PYTHON" -m privacy_router.hook_runner prompt "$payload"
+PYTHONPATH="$REPO_DIR" "$PYTHON" -m privacy_router.hook_runner prompt "$payload"
 exit 0
