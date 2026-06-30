@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "<repo>/hooks/codex/prompt.py",
+            "command": "bash <repo>/hooks/codex/prompt.sh",
             "timeout": 180,
             "statusMessage": "Scanning prompt for PII..."
           }
@@ -18,7 +18,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "<repo>/hooks/codex/tool_output.py",
+            "command": "bash <repo>/hooks/codex/tool-output.sh",
             "timeout": 180,
             "statusMessage": "Scanning Bash output for PII..."
           }
@@ -31,7 +31,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "<repo>/hooks/codex/pre_bash.py",
+            "command": "bash <repo>/hooks/codex/pre-bash.sh",
             "timeout": 180,
             "statusMessage": "Scanning command for PII..."
           }

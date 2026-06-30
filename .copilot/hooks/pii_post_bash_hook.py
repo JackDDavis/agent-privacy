@@ -10,8 +10,7 @@ import sys
 import time
 from pathlib import Path
 
-HOME_DIR = Path.home()
-REPO_DIR = Path(os.environ.get("PRIVACY_FILTER_REPO", HOME_DIR / "privacy-filter")).resolve()
+REPO_DIR = Path(os.environ.get("PRIVACY_FILTER_REPO", Path(__file__).resolve().parent.parent.parent)).resolve()
 VENV_PYTHON = REPO_DIR / ".venv" / "bin" / "python"
 if VENV_PYTHON.exists() and Path(sys.executable) != VENV_PYTHON:
     os.execv(str(VENV_PYTHON), [str(VENV_PYTHON), __file__, *sys.argv[1:]])

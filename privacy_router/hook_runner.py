@@ -186,8 +186,19 @@ def handle_prompt(payload: dict) -> dict:
     try:
         scan = scan_text(stripped)
     except Exception:
-        audit_decision("prompt_degraded", classify_prompt_filter_failure(stripped))
-        return {"continue": False, "stopReason": DEGRADED_PROMPT_MSG}
+        # Filter service unreachable — fall back to deterministic (Tier 1) detection.
+        try:
+            from pii_guard.hook_runtime import scan_prompt_for_secrets
+            from pii_guard.classifier import has_ssn, has_private_key
+            blocked, _ = scan_prompt_for_secrets(stripped)
+            if not blocked:
+                blocked = has_ssn(stripped) or has_private_key(stripped)
+        except Exception:
+            blocked = True  # pii_guard also unavailable → fail-closed
+        if blocked:
+            audit_decision("prompt_degraded", classify_prompt_filter_failure(stripped))
+            return {"continue": False, "stopReason": DEGRADED_PROMPT_MSG}
+        return {}
 
     decision = classify_prompt_policy(stripped, scan)
     agent_config = load_local_agent_config()
@@ -306,8 +317,19 @@ def handle_tool_output(payload: dict, *, agent: str = "claude") -> dict:
     try:
         scan = scan_text(content)
     except Exception:
+        # Filter service unreachable — fall back to deterministic (Tier 1) detection.
+        try:
+            from pii_guard.hook_runtime import scan_prompt_for_secrets
+            from pii_guard.classifier import has_ssn, has_private_key
+            blocked, _ = scan_prompt_for_secrets(content)
+            if not blocked:
+                blocked = has_ssn(content) or has_private_key(content)
+        except Exception:
+            blocked = True  # pii_guard also unavailable → fail-closed
         audit_decision("tool_output_degraded", classify_bash_filter_failure(tool_name), command=tool_name)
-        return {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": DEGRADED_WARN_MSG}}
+        if blocked:
+            return {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": DEGRADED_WARN_MSG}}
+        return {}
 
     decision = classify_bash_policy(command, content, scan)
 

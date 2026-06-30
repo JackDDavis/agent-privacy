@@ -1,0 +1,3 @@
+hooks/claude/*.sh  text eol=lf
+hooks/codex/*.sh   text eol=lf
+install.sh         text eol=lf

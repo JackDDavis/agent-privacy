@@ -12,6 +12,7 @@ DEFAULT_FILTER_HOST="${PRIVACY_FILTER_HOST:-http://localhost:8005}"
 
 SERVICE=false
 FORCE_HOST_CONFIG=false
+HOOKS_ONLY=false
 HOST_MODE="all"
 BACKEND_MODE="both"
 
@@ -23,6 +24,7 @@ Installs the local Python environment, links the pf CLI, stages backend config f
 and installs or renders host integration files for Claude Code and Codex.
 
 Options:
+  --hooks-only             Skip torch and filter service; install hooks and pii-guard only
   --service                Install a user-level systemd service for the local filter server
   --host <claude|codex|copilot|all|none>
                            Select which host configs to install or render (default: all)
@@ -114,6 +116,10 @@ install_host_config() {
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
+        --hooks-only)
+            HOOKS_ONLY=true
+            shift
+            ;;
         --service)
             SERVICE=true
             shift
@@ -165,14 +171,20 @@ python3 -m venv "$VENV"
 
 echo "==> Installing dependencies..."
 "$VENV/bin/pip" install --quiet --upgrade pip
-if python3 -c "import torch; assert torch.cuda.is_available()" 2>/dev/null; then
-    echo "    GPU detected - installing CUDA torch"
-    "$VENV/bin/pip" install --quiet torch
+if $HOOKS_ONLY; then
+    echo "    Hooks-only mode — skipping torch and filter service"
+    "$VENV/bin/pip" install --quiet -r "$INSTALL_DIR/requirements-core.txt"
 else
-    echo "    No GPU detected - installing CPU-only torch"
-    "$VENV/bin/pip" install --quiet torch --index-url https://download.pytorch.org/whl/cpu
+    if python3 -c "import torch; assert torch.cuda.is_available()" 2>/dev/null; then
+        echo "    GPU detected - installing CUDA torch"
+        "$VENV/bin/pip" install --quiet torch
+    else
+        echo "    No GPU detected - installing CPU-only torch"
+        "$VENV/bin/pip" install --quiet torch --index-url https://download.pytorch.org/whl/cpu
+    fi
+    "$VENV/bin/pip" install --quiet -r "$INSTALL_DIR/requirements.txt"
 fi
-"$VENV/bin/pip" install --quiet -r "$INSTALL_DIR/requirements.txt"
+"$VENV/bin/pip" install --quiet -e "$INSTALL_DIR/agent-tools/pii-guard"
 
 echo "==> Linking pf to $BIN..."
 mkdir -p "$BIN"

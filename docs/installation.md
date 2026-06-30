@@ -40,12 +40,18 @@ By default this installs:
 Optional flags:
 
 ```bash
+bash install.sh --hooks-only
 bash install.sh --service
 bash install.sh --host claude --backend direct
 bash install.sh --host codex --backend openclaw
 bash install.sh --host copilot --backend direct
 bash install.sh --host all --backend both --force-host-config
 ```
+
+`--hooks-only` skips torch and the NLP filter service, installing only the hook pipeline
+and `pii-guard`. Tier 1 detection (deterministic regex + detect-secrets) is fully
+functional in this mode. Tier 2 (NLP entity recognition) requires the filter service and
+is unavailable until you re-run without `--hooks-only`.
 
 `--host` accepts `claude`, `codex`, `copilot`, `all`, or `none`.
 
